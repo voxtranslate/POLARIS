@@ -41,4 +41,15 @@ for init in ("common", "zero"):
             print("   ", r)
         assert not dead, dead[:8]
         assert gap == 0.0
-print("initialisation test passed")
+# the gate needs the same number of viewpoints for every language, also when a position coincides with a labelled language
+cfg = make_config()
+M = Fleet(cfg, Data(cfg, DATA_DIR), DATA_DIR).main
+for keep in (1, 2, len(cfg.anchors)):
+    M.cfg = cfg.replace(anchors=cfg.anchors[:keep])
+    for a in M.cfg.anchors:
+        for e in (M.E[0].detach(), M.E[M.lix[a]].detach(), M.E[-1].detach()):
+            for direction in ("neighbours", "random"):
+                M.cfg = M.cfg.replace(gate_dir=direction)
+                v = viewpoints(M, e, a)
+                assert len(v) == cfg.gate_views and all(float((x - e).norm()) > 1e-3 for x in v[1:]), (keep, a, direction, len(v))
+print("initialisation and viewpoint tests passed")
