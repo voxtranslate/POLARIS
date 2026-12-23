@@ -184,10 +184,27 @@ class Evaluator:
 
     # ---- does the label-free compass point to where the labels would?
     def placement(self) -> Dict:
-        """Label-free and unseen languages: translation quality at the position each strategy finds, with the SAME weights."""
+        """Label-free and unseen languages: translation quality at the position each strategy finds, with the SAME weights: those from
+        before any label-free round, because later weights were trained at the positions one of the strategies chose."""
         cfg, out = self.cfg, {}
         if cfg.adapter != "chart":
             return out
+        path = os.path.join(os.path.dirname(self.dir), "checkpoints", "before_c.pt")
+        P, now = self.fleet.params[0], {k: v.detach().clone() for k, v in self.fleet.params[0].items()}
+
+        def put(w):
+            with torch.no_grad():
+                for k, p in P.items():
+                    p.copy_(w[k].to(p.device) if k in w else p)
+            self.fleet.broadcast()
+        if os.path.exists(path):
+            put(torch.load(path, map_location="cpu", weights_only=True))
+        try:
+            return self._placement(cfg, out)
+        finally:
+            put(now)
+
+    def _placement(self, cfg: Config, out: Dict) -> Dict:
         for l in cfg.labelfree + cfg.dark:
             def run(l=l):
                 sup, rs = self.support(l), self.test_recs(l, max(60, self.cfg.eval_cap_other // 2))
@@ -197,9 +214,13 @@ class Evaluator:
                 jobs += [(f"{k} labels", "fewshot", k) for k in cfg.fewshot if k <= len(lab)]
                 res = self.fleet.map([j for j in jobs if j[1]], lambda M, j: locate(M, self.data, lab if j[1] == "fewshot" else sup, j[1], cfg.seed, shots=j[2]), f"placement {l}")
                 pos, r = {j[0]: x["e"] for j, x in zip([j for j in jobs if j[1]], res)}, {}
+                test = cache_low(self.M, self.data, fixed_batches(rs, len(rs), 8 if self.data.real else 32, 0))
                 for name, m, _ in jobs:
                     h = translate(self.fleet, self.data, rs, self.hub, None if m is None else {l: pos[name].to(self.fleet.devices[0])}, 1)
-                    r[name] = {**self.score(h, ref, self.hub), "e": None if m is None else pos[name].cpu().tolist()}
+                    at = torch.zeros(self.M.dim, device=self.M.device) if m is None else pos[name].to(self.M.device)
+                    with torch.no_grad():
+                        loss = float(torch.cat([batch_loss(self.M, self.data, c, at, False) for c in test]).mean())
+                    r[name] = {**self.score(h, ref, self.hub), "loss": loss, "e": None if m is None else pos[name].cpu().tolist()}
                 return r
             out[l] = cached(os.path.join(self.dir, f"placement_{l}.json"), run)
             LOG.info(f"[place] {l:>4}: " + " | ".join(f"{k} {v['chrf']:.1f}" for k, v in out[l].items()))
@@ -244,6 +265,8 @@ class Evaluator:
             rs = [r for r in (self.data.valid.get(l) or self.support(l)) if r["sid"] in self.data.ref[self.hub]]
             cache = cache_low(M, self.data, fixed_batches(rs, 24 if self.data.real else 48, 8 if self.data.real else 24, 3))
             A = M.E[: len(cfg.anchors)].detach().float()
+            if cfg.compass == "corrected":
+                first_words(M, cache, A.mean(0))
             g = torch.Generator().manual_seed(5)
             pts = [A.mean(0), *A, torch.zeros_like(A[0]), 0.5 * A.mean(0)]
             while len(pts) < len(A) + 3 + 14:

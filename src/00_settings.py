@@ -414,7 +414,7 @@ class Config:
     # --- schedule
     a_steps: int = 700                        # A: hub warm-up on the frozen spine
     b_steps: int = 9000                       # B: supervised bridge (chart + hub + compass)
-    k_steps: int = 600                        # K: the compass learns to order chart positions (everything else frozen); 0 = raw JEPA energy
+    k_steps: int = 600                        # K: the compass learns to order chart positions (everything else frozen); 0 = not taught
     c_rounds: int = 2                         # C: label-free rounds (locate, pseudo-label, gate, train)
     c_steps: int = 1200
     v_steps: int = 4000                       # V: image bridge
@@ -443,6 +443,8 @@ class Config:
     pseudo_share: float = 0.5
     # --- compass fix
     locate: str = "compass"                   # compass | centroid | nearest | entropy
+    compass: str = "corrected"                # corrected: decoder entropy + a latent correction taught on labelled languages | latent: the latent energy alone
+    k_pool: int = 1536                        # utterances the compass learns from (each is translated once before the stage)
     fix_steps: int = 40
     fix_utts: int = 96
     fix_lr: float = 0.05
@@ -498,7 +500,7 @@ class Config:
 _SYN = dict(world="synth", anchors=("a0", "a1", "a2", "a3", "a4", "a5"), labelfree=("u0", "u1", "u2"), dark=("d0", "d1"),
             train_targets=("p0", "p1"), pivots=("p0", "p1", "p2"), zero_targets=("p2",), caption_langs=("p0", "p1"), caption_eval=("p0", "p2"),
             rank=8, chart_dim=8, speech_from=1, hub_tokens=4, hub_dim=64, unlabeled_cap=400, n_images=1200, max_train_sec=1e9,
-            a_steps=150, b_steps=700, k_steps=250, c_rounds=2, c_steps=200, v_steps=300, max_frames=3200, max_bs=32, v_bs=32, lr=2e-3, lr_chart=1e-2, lr_hub=1e-3, lr_compass=2e-3,
+            eval_cap_other=240, a_steps=150, b_steps=700, k_steps=250, c_rounds=2, c_steps=200, v_steps=300, max_frames=3200, max_bs=32, v_bs=32, lr=2e-3, lr_chart=1e-2, lr_hub=1e-3, lr_compass=2e-3,
             warmup=40, eval_every=175, save_every=175, valid_per_lang=24, beams=1, eval_bs=64, gate_beams=2, eval_cap=0, eval_cap_other=100, max_new_tokens=14,
             fix_steps=40, fix_utts=96, ledger_utts=48, abl_a=100, abl_b=400, abl_k=150, abl_c=150, abl_eval_cap=100, tts=False, t2i="", label_smoothing=0.05,
             gate_risk=0.15, ema=0.99, ema_eval=0.98, lora_dropout=0.0)

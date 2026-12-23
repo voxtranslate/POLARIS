@@ -139,7 +139,7 @@ def fig_compass(fid: Dict, place: Dict, cfg: Config, out: str) -> str:
         a.scatter([r["L"][i]], [r["E"][i]], s=90, facecolors="none", edgecolors=INK, linewidths=1.3, zorder=4)
         a.set_title(f"{lang_name(l)} ({r['role']}): rank corr. {fmt(r['rho'], 2)}", fontsize=8.5)
         a.set_xlabel("translation loss (needs labels)")
-    ax[0][0].set_ylabel("JEPA energy (no labels)")
+    ax[0][0].set_ylabel("compass energy (no labels)")
     n1 = finish(fig, out, "compass_fidelity")
     if place:
         names = list(dict.fromkeys(n for r in place.values() for n in r))

@@ -15,4 +15,5 @@ if grep -n "skipped (" "$W/log.txt"; then echo "a block was skipped"; exit 1; fi
 "${PYTHON:-python3}" tests/check_init.py
 "${PYTHON:-python3}" tests/check_gpu_path.py 2>&1 | grep -v "%|" | grep "PASSED\|Error"
 "${PYTHON:-python3}" tests/check_ablation.py 2>&1 | grep "PASSED\|Error"
+"${PYTHON:-python3}" tests/check_compass.py 2>&1 | grep "PASSED\|Error"
 echo "smoke test passed"

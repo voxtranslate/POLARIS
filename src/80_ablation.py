@@ -7,8 +7,10 @@ _NOJEPA = dict(w_jepa=0.0, w_self=0.0, w_sig=0.0, k_steps=0, hub_feedback=False,
 ABLATIONS: List[Tuple[str, Dict[str, Any], str]] = [
     # name, changed settings, what the comparison isolates
     ("full", {}, "POLARIS on the short schedule"),
-    ("raw JEPA energy", dict(k_steps=0), "innovation 1: is self-prediction error a compass without being taught to order adapters?"),
-    ("energy replaced by entropy", dict(locate="entropy"), "innovation 1: placement by decoder entropy (EMEA-style) instead of the energy"),
+    ("compass: entropy alone", dict(locate="entropy"), "innovation 1: placement by decoder entropy (EMEA-style)"),
+    ("compass: latent energy alone", dict(compass="latent"), "innovation 1: the taught latent energy without the decoder's entropy"),
+    ("compass: correction not taught", dict(k_steps=0), "innovation 1: entropy plus the raw self-prediction error"),
+    ("compass: raw latent energy", dict(compass="latent", k_steps=0), "innovation 1: is self-prediction error a compass without being taught to order adapters?"),
     ("no placement (centroid)", dict(locate="centroid"), "innovation 1: unseen languages get the average adapter"),
     ("gate: confidence", dict(gate="confidence"), "innovation 2: standard confidence gate, same number of admitted labels"),
     ("gate: agreement", dict(gate="agreement"), "innovation 2: self-consistency of the hypotheses of all viewpoints"),
@@ -25,7 +27,7 @@ ABLATIONS: List[Tuple[str, Dict[str, Any], str]] = [
     ("zero initialisation", dict(init="zero"), "initialisation: B, feedback output, embeddings and mask token start at zero, as in the original LoRA recipe"),
     ("no text and ASR tasks", dict(w_asr=0.0, w_mt=0.0), "auxiliary supervised tasks"),
 ]
-STAGE_C_ONLY = ("gate", "gate_views", "gate_dir", "locate", "k_steps", "c_rounds", "pseudo_share", "c_steps")
+STAGE_C_ONLY = ("gate", "gate_views", "gate_dir", "locate", "compass", "k_steps", "c_rounds", "pseudo_share", "c_steps")
 
 
 def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
@@ -56,7 +58,7 @@ def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
         roles = defaultdict(list)
         for l in c.low:
             roles[role_of(c, l)].append(l)
-        fid = ev.fidelity() if name in ("full", "raw JEPA energy") else {}
+        fid = ev.fidelity() if name == "full" or name.startswith("compass:") else {}
         pl = sorted(glob.glob(os.path.join(d, "pseudo_*.json")))
         gate = load_json(pl[0])["report"]["languages"] if pl else {}
         r = {"variant": name, "seed": seed, "why": why, "change": change, "minutes": (time.time() - t0) / 60, "languages": sc,

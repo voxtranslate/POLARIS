@@ -237,7 +237,8 @@ def main() -> Dict[str, Any]:
             save_json(fleet.main.init_table(), os.path.join(cfg.run_dir, "init.json"))   # refuses to train when a weight starts at zero
             tr = Trainer(fleet, data, cfg.run_dir)
             final = os.path.join(tr.ckpt_dir, "final.pt")
-            if "train" in STAGES and not os.path.exists(final):
+            earlier = os.path.exists(final) and "compass.w" not in torch.load(final, map_location="cpu", weights_only=True)
+            if "train" in STAGES and (earlier or not os.path.exists(final)):
                 tr.fit()
                 save_json(tr.hist, os.path.join(cfg.run_dir, "history.json"))
             if os.path.exists(final):

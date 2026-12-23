@@ -291,6 +291,7 @@ class Polaris(nn.Module):
         self.teacher = copy.deepcopy(self.pool).requires_grad_(False)
         self.pred = Predictor(d, len(self.texts) + 1, zero=zero)
         self.c_pool, self.c_pred = Pooler(D, d, cfg.hub_tokens), Predictor(d, 1, zero=zero)      # the compass: its own JEPA pair
+        self.c_w = nn.Parameter(torch.log(torch.tensor([3.0, 20.0], device=device)))   # log-weights of the decoder entropy and of the latent correction
         self.feed = Feedback(D, d, zero)
         h = torch.ones(self.dim)
         if cfg.adapter == "chart":
@@ -354,6 +355,7 @@ class Polaris(nn.Module):
         for n, m in (("hub.pool", self.pool), ("hub.pred", self.pred), ("hub.feed", self.feed), ("vis", self.vis), ("teacher", self.teacher),
                      ("compass.pool", self.c_pool), ("compass.pred", self.c_pred)):
             out.update({f"{n}.{k}": p for k, p in m.named_parameters()})
+        out["compass.w"] = self.c_w
         return out
 
     def init_table(self) -> List[Dict]:
@@ -362,7 +364,7 @@ class Polaris(nn.Module):
              ("adapter H, feedback H", r"\.H$", "first axis 1, others N(0, 0.3^2)"), ("language positions E", r"^chart\.E$", "first axis 1, others N(0, 0.15^2)"),
              ("hub feedback, output layer", r"^hub\.feed\.out\.weight$", "normal, 0.02 / sqrt(2) (GPT-2)"), ("mask token", r"^hub\.mask_tok$", "N(0, 0.02^2) (BERT)"),
              ("position, query and condition embeddings", r"\.(pos|q|cond\.weight)$", "N(0, 0.02^2) (BERT, ViT)"),
-             ("attention projections", r"in_proj_weight$", "Xavier uniform (Glorot and Bengio, 2010)"), ("normalisation gains", r"^1d:", "1"),
+             ("weights of the two compass parts", r"^compass\.w$", "log 3 and log 20"), ("attention projections", r"in_proj_weight$", "Xavier uniform (Glorot and Bengio, 2010)"), ("normalisation gains", r"^1d:", "1"),
              ("other linear weights", r"weight$", "Kaiming uniform (He et al., 2015)"), ("biases", r"bias", "uniform (linear layers) or 0 (attention, normalisation)"))
         rows: Dict[str, Dict] = {}
         zero = []
@@ -485,7 +487,7 @@ class Polaris(nn.Module):
 
     # ---- energy: how badly the masked utterance predicts the meaning of the whole one
     def energy(self, mem: torch.Tensor, mm: torch.Tensor, mem_masked: torch.Tensor) -> torch.Tensor:
-        """The compass E(e; x).  Label-free at its input; what it is trained for is in loss_compass."""
+        """The latent part of the compass.  Label-free at its input; what it is trained for is in loss_compass."""
         with torch.autocast(self.device.type, enabled=False):
             z = torch.zeros(len(mem), dtype=torch.long, device=self.device)
             return code_dist(self.c_pred(self.c_pool(mem_masked, mm), z), self.c_pool(mem, mm))
@@ -497,6 +499,7 @@ class Polaris(nn.Module):
         sd = self.pred.state_dict()
         sd["cond.weight"] = sd["cond.weight"][:1]
         self.c_pred.load_state_dict(sd)
+        self.c_w.copy_(torch.log(torch.tensor([3.0, 20.0])))
 
     # ------------------------------------------------------------------------------------------------ training losses
     def loss_hub(self, b: Dict) -> Tuple[torch.Tensor, Dict]:
@@ -571,24 +574,32 @@ class Polaris(nn.Module):
         """Stage K: teach the label-free energy to order chart positions the way the translation loss orders them.
 
         Every utterance is encoded at two positions; labels say which one translates better, and the energy must be lower
-        there.  Everything but the compass pair is frozen and runs without gradient, so nothing can be gained by moving the
-        translation loss.  (The raw self-prediction energy does not have this property: see the ablation.)"""
+        there.  The energy is the decoder's entropy plus the latent energy, so the latent part learns what entropy gets wrong: a
+        decoder can be certain of a wrong translation, but the memory it reads then looks different.  Everything but the compass is
+        frozen and runs without gradient, so nothing can be gained by moving the translation loss."""
         B, rng = len(b["lang"]), b["rng"]
         e0 = torch.stack([self.random_position(rng) if rng.uniform() < 0.7 else self.E[self.lix[l]].detach() for l in b["lang"]])
         e1 = torch.stack([self.random_position(rng) for _ in range(B)])
-        views, L = [], []
+        views, L, H = [], [], []
+        ty, tl = [h or y for h, y in zip(b["hub"], b["ty"])], [self.hub_lang if h else t for h, t in zip(b["hub"], b["tl"])]
         with torch.no_grad(), self.amp():
             h0 = self.hear_low(b["x"], b["m"])
             hm = self.latent_mask(h0, b["m"], b["gen"])
             for e in (e0, e1):
                 mem, mm = self.hear_up(h0, b["m"], e)
                 memm, _ = self.hear_up(hm, b["m"], e)
-                L.append(self.nll(self.with_hub(mem, mm), mm, b["ty"], b["tl"]).float())
+                full = self.with_hub(mem, mm)
+                L.append(self.nll(full, mm, ty, tl).float())
+                if self.cfg.compass == "corrected":
+                    H.append(self.nll(full, mm, b["words"], [self.hub_lang] * B, want_entropy=True)[1].float())
                 views.append((mem, mm, memm))
-        dE, dL = self.energy(*views[1]) - self.energy(*views[0]), L[1] - L[0]
+        dE, dL = self.c_w[1].exp() * (self.energy(*views[1]) - self.energy(*views[0])), L[1] - L[0]
+        if H:
+            dE = dE + self.c_w[0].exp() * (H[1] - H[0])
         wt = (dL.abs() / dL.abs().mean().clamp_min(1e-6)).clamp_max(3.0)
-        loss = (wt * F.softplus(-torch.sign(dL) * dE / 0.05)).mean()
-        return loss, {"loss": loss, "order_acc": ((dE * dL) > 0).float().mean(), "order_corr": torch.corrcoef(torch.stack([dE.detach(), dL]))[0, 1].nan_to_num()}
+        loss = (wt * F.softplus(-torch.sign(dL) * dE)).mean()
+        return loss, {"loss": loss, "order_acc": ((dE * dL) > 0).float().mean(), "order_corr": torch.corrcoef(torch.stack([dE.detach(), dL]))[0, 1].nan_to_num(),
+                      **({"entropy_acc": (((H[1] - H[0]) * dL) > 0).float().mean()} if H else {})}
 
     def loss_vision(self, b: Dict) -> Tuple[torch.Tensor, Dict]:
         """Stage V: the image bridge learns to write memory the frozen decoder can read, near the hub code of the caption."""

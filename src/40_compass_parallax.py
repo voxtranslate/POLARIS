@@ -34,15 +34,31 @@ def cache_low(M: Polaris, data: Data, batches: List[List[Dict]]) -> List[Dict]:
     return out
 
 
+@torch.no_grad()
+def first_words(M: Polaris, cache: List[Dict], e: torch.Tensor) -> None:
+    """What the model writes at position e.  Entropy is read along this text at every other position."""
+    for c in cache:
+        if "words" not in c:
+            with M.amp():
+                mem, mm = M.hear_up(c["h0"], c["m"], e[None].expand(len(c["m"]), -1))
+                mem = M.with_hub(mem, mm)
+            c["words"] = [h or "." for h in M.write(mem, mm, M.hub_lang)]
+
+
 def batch_energy(M: Polaris, c: Dict, e: torch.Tensor, mask_seed: int, grad: bool) -> torch.Tensor:
-    """Per-utterance JEPA energy at one chart position e (dim,)."""
+    """Per-utterance compass energy at one chart position e (dim,), in nats: entropy + taught latent correction."""
     gen = torch.Generator().manual_seed(1000 * c["k"] + mask_seed)
     ee = e[None].expand(len(c["m"]), -1)
     with torch.set_grad_enabled(grad), M.amp():
         mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad and (M.cfg.world == "real" or M.device.type == "cuda"))
         memm, _ = M.hear_up(M.latent_mask(c["h0"], c["m"], gen), c["m"], ee, ckpt=grad and (M.cfg.world == "real" or M.device.type == "cuda"))
     with torch.set_grad_enabled(grad):
-        return M.energy(mem, mm, memm)
+        J = M.energy(mem, mm, memm)
+        if M.cfg.compass != "corrected":
+            return J
+        with M.amp():
+            H = M.nll(M.with_hub(mem, mm), mm, c["words"], [M.hub_lang] * len(c["m"]), want_entropy=True)[1]
+        return H + (M.c_w[1] - M.c_w[0]).exp().detach() * J
 
 
 def batch_loss(M: Polaris, data: Data, c: Dict, e: torch.Tensor, grad: bool, texts: Optional[List[str]] = None, entropy: bool = False) -> torch.Tensor:
@@ -68,7 +84,7 @@ def nearest_anchor(M: Polaris, data: Data, cache: List[Dict], seed: int) -> str:
 
 def locate(M: Polaris, data: Data, recs: Sequence[Dict], method: str, seed: int = 0, shots: int = 0, exclude: str = "", trace: bool = False) -> Dict:
     """Chart position of a language from ``recs``.
-    compass   minimise the label-free JEPA energy (this work)        entropy  minimise the decoder's token entropy (EMEA-style)
+    compass   minimise entropy + taught latent correction (this work)   entropy  minimise the decoder's token entropy (EMEA-style)
     centroid  mean of the labelled languages                         nearest  position of the acoustically closest labelled one
     fewshot   minimise the translation loss on ``shots`` labelled utterances (an oracle, for reference)
     ``exclude`` removes one anchor from every prior: used to rehearse the unseen-language case on labelled languages."""
@@ -88,19 +104,15 @@ def locate(M: Polaris, data: Data, recs: Sequence[Dict], method: str, seed: int 
     if method == "nearest":
         a = nearest_anchor(M, data, cache, seed)
         return {**info, "e": M.E[M.lix[a]].detach().float().clone(), "anchor": a}
-    hyp: Dict[int, List[str]] = {}
+    if method == "entropy" or (method == "compass" and cfg.compass == "corrected"):
+        first_words(M, cache, center)
 
     def objective(c: Dict, e: torch.Tensor, step: int, grad: bool) -> torch.Tensor:
         if method == "compass":
             return batch_energy(M, c, e, step, grad).mean()
         if method == "fewshot":
             return batch_loss(M, data, c, e, grad).mean()
-        if c["k"] not in hyp:                                    # entropy along the model's own greedy output at the centre
-            with torch.no_grad(), M.amp():
-                mem, mm = M.hear_up(c["h0"], c["m"], center[None].expand(len(c["m"]), -1))
-                mem = M.with_hub(mem, mm)
-            hyp[c["k"]] = [h or "." for h in M.write(mem, mm, M.hub_lang)]
-        return batch_loss(M, data, c, e, grad, hyp[c["k"]], entropy=True).mean()
+        return batch_loss(M, data, c, e, grad, c["words"], entropy=True).mean()
 
     # 1. coarse look: the centre, every anchor, half-way points; 2. gradient descent from the best one
     cand = torch.cat([center[None], A, 0.5 * (A + center)])

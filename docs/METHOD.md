@@ -59,3 +59,11 @@ No trainable weight starts at zero. The chart position `e = 0` gives the frozen 
 | biases | uniform (linear layers) or 0 (attention, normalisation) |
 
 The hub feedback is multiplied by a linear function of `e`, so it is off at the origin as well. `init_table()` writes these values to `init.json` and to the `init` table, and stops the run if a weight is zero. `tests/check_init.py` checks the gradients of the first step and that the origin equals the spine. The ablation "zero initialisation" restores the zeros.
+
+## How the compass was changed, and how the change is tested (written before the test was run)
+* **Development** used synthetic worlds 1, 7 and 8 only. There the first compass (a taught latent energy) tied with entropy minimisation. The two make different mistakes,
+  so the energy is now `entropy + w * latent energy`, and the latent part is taught to order positions *given* the entropy: it learns the correction.
+* Tried on the same worlds and **dropped**: teaching on the search's own path, comparing whole languages instead of utterances, a council of heads that each skip some languages
+  with the weight fitted on the skipped ones (too cautious: six languages are few), averaging three heads, shorter and longer stage K, several starting points, a longer search.
+* **Test**: six new worlds, 11 to 16, never used before, one training seed each, five languages without labels per world. All rules place a language with the same weights, those from before
+  any label-free round. Primary comparison: compass against entropy, paired over the 30 languages, in translation loss and chrF++. Whatever comes out is reported.

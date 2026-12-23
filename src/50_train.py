@@ -7,7 +7,7 @@ def make_batch(M: Polaris, data: Data, recs: List[Dict], step: int, seed_tag: st
     seed = stable_hash(f"{cfg.seed}|{seed_tag}|{step}") % (2 ** 31)
     rng = np.random.default_rng(seed)
     x, m = data.feats(recs, rng if augment else None)
-    tl, ty, ul, uy, sy, w, asr, gold, mt = [], [], [], [], [], [], [], [], []
+    tl, ty, ul, uy, sy, w, asr, gold, mt, hub = [], [], [], [], [], [], [], [], [], []
     for i, r in enumerate(recs):
         pseudo = "ty" in r
         bank = r["ty"] if pseudo else {l: data.ref[l][r["sid"]] for l in M.texts if r["sid"] in data.ref[l]}
@@ -15,6 +15,7 @@ def make_batch(M: Polaris, data: Data, recs: List[Dict], step: int, seed_tag: st
         t = M.hub_lang if (len(tg) == 1 or rng.uniform() < 0.65) else tg[1 + int(rng.integers(len(tg) - 1))]
         other = [l for l in bank if l != t] or [t]
         u = other[int(rng.integers(len(other)))]
+        hub.append(bank.get(M.hub_lang, ""))
         tl.append(t); ty.append(bank[t]); ul.append(u); uy.append(bank[u])
         sy.append("" if pseudo else r["text"]); w.append(r.get("w", 1.0))
         if not pseudo:
@@ -25,7 +26,7 @@ def make_batch(M: Polaris, data: Data, recs: List[Dict], step: int, seed_tag: st
                 if cfg.w_mt and len(mt) < 6:
                     mt.append((r["text"], r["lang"], bank[t], t, r["lang"]) if rng.uniform() < 0.5 else (bank[t], t, r["text"], r["lang"], r["lang"]))
     return {"x": x, "m": m, "lang": [r["lang"] for r in recs], "tl": tl, "ty": ty, "ul": ul, "uy": uy, "sy": sy, "w": torch.tensor(w, dtype=torch.float32),
-            "asr": asr, "mt": mt, "gold": gold, "step": step, "rng": rng, "gen": torch.Generator().manual_seed(seed)}
+            "hub": hub, "words": [r.get("words") or "." for r in recs], "asr": asr, "mt": mt, "gold": gold, "step": step, "rng": rng, "gen": torch.Generator().manual_seed(seed)}
 
 
 def image_batch(M: Polaris, data: Data, step: int, gpu: int, n_train: int) -> Dict:
@@ -54,7 +55,7 @@ class Trainer:
         is_chart = lambda k: k == "chart.E" or k.endswith(".H")
         self.groups = [group(lambda k: k.startswith("lora.") and not is_chart(k), cfg.lr, cfg.weight_decay), group(is_chart, cfg.lr_chart, 0.0),
                        group(lambda k: not k.startswith(("lora.", "compass.")) and not is_chart(k), cfg.lr_hub, cfg.weight_decay),
-                       group(lambda k: k.startswith("compass."), cfg.lr_compass, cfg.weight_decay)]
+                       group(lambda k: k.startswith("compass.") and k != "compass.w", cfg.lr_compass, cfg.weight_decay), group(lambda k: k == "compass.w", 5 * cfg.lr_compass, 0.0)]
         self.opt = torch.optim.AdamW([g for g in self.groups if g["params"]], betas=(0.9, 0.98), eps=1e-6)
         self.fp16 = compute_dtype(dev) == torch.float16
         self.scaler = torch.amp.GradScaler(dev.type, init_scale=2.0 ** 13, growth_interval=500, enabled=self.fp16)
@@ -89,6 +90,7 @@ class Trainer:
     def load_weights(self, name_or_path: str) -> None:
         path = name_or_path if os.path.isabs(name_or_path) else os.path.join(self.ckpt_dir, name_or_path)
         w = torch.load(path, map_location="cpu", weights_only=True)
+        w.setdefault("compass.w", self.fleet.main.c_w.detach().cpu().clone())     # files written before the compass corrected entropy
         self.set_weights(w)
         self.ema = {k: v.detach().clone() for k, v in self.fleet.params[0].items()}
 
@@ -115,11 +117,28 @@ class Trainer:
             except Exception as e:                                # cut off while writing: use the one before
                 LOG.info(f"[ckpt] {os.path.basename(path)} is unreadable ({type(e).__name__}), trying the previous one")
                 continue
+            old = "compass.w" not in s["params"]                  # written before the compass corrected entropy
+            if old:
+                w = self.fleet.main.c_w.detach().cpu()
+                s["params"]["compass.w"], s["ema"]["compass.w"] = w.clone(), w.clone()
+                new = self.opt.state_dict()["param_groups"]
+                s["opt"]["param_groups"] += new[len(s["opt"]["param_groups"]):]
             self.set_weights(s["params"])
             self.ema = {k: v.to(self.fleet.devices[0]) for k, v in s["ema"].items()}
             self.opt.load_state_dict(s["opt"]); self.scaler.load_state_dict(s["scaler"])
             self.step, self.stage, self.k, self.best, self.hist, self.done, self.share = (s[k] for k in ("step", "stage", "k", "best", "hist", "done", "share"))
             LOG.info(f"[ckpt] resumed {os.path.basename(path)}: stage {self.stage}, step {self.k}")
+            if old and "B-loaded" in self.done:                   # stages A and B are kept, everything that used the old compass is redone
+                LOG.info("[ckpt] this run used the earlier compass: continuing from the end of stage B")
+                self.load_weights("best_b.pt")
+                self.opt.state.clear()
+                self.done, self.stage, self.k = ["A", "B", "B-loaded"], "B", 0
+                for f in glob.glob(os.path.join(self.dir, "pseudo_*.json")) + glob.glob(os.path.join(self.ckpt_dir, "before_c.*")) + glob.glob(os.path.join(self.ckpt_dir, "final.pt")):
+                    os.remove(f)
+                for d in ("eval", "ledger", "infer.done"):        # results of the earlier compass are set aside, not mixed in
+                    p = os.path.join(self.dir, d)
+                    if os.path.exists(p):
+                        os.replace(p, p + f".earlier{int(time.time())}")
             return True
         return False
 
@@ -256,7 +275,7 @@ class Trainer:
         if not self.resume() and start_from:                      # ablations of stage C only: share stages A, B and K
             self.load_weights(start_from)
             self.best = load_json(start_from[:-3] + ".json")      # the guard after stage C compares with the same score as in the full variant
-            self.done = ["A", "B", "B-loaded"] + (["K"] if cfg.k_steps else [])
+            self.done = ["A", "B", "B-loaded"] + (["K"] if cfg.k_steps and cfg.compass == Config.compass else [])
             self.keep_before_c()
         gb = lambda tag, aug: lambda s, g: make_batch(M, data, gold(s + 7 * stable_hash(tag) % 10 ** 6, g, self.share), s, f"{tag}{g}", aug)
 
@@ -365,7 +384,7 @@ class Trainer:
                 if k.startswith("compass."):
                     self.ema[k].copy_(v.detach())
         if steps:
-            gold = SpeechSampler(data.train, cfg, "gold" + name)
+            gold = SpeechSampler(self.compass_pool(name), cfg, "gold" + name)
             self.run_stage(name, steps, "compass", lambda s, g: make_batch(M, data, gold(s, g, 0.7 * self.share), s, f"{name}{g}", False))
             tail = [h for h in self.hist["train"] if h["stage"] == name][-8:]
             acc = float(np.mean([h["order_acc"] for h in tail]))
@@ -374,6 +393,21 @@ class Trainer:
             self.opt.state.clear()
         else:
             self.done.append(name)
+
+    def compass_pool(self, name: str) -> List[Dict]:
+        """Labelled utterances for stage K, with the text the model writes for them at the centre of the chart, as for a new language."""
+        cfg, M = self.cfg, self.fleet.main
+        by = defaultdict(list)
+        for r in self.data.train:
+            by[r["lang"]].append(r)
+        rng = np.random.default_rng(stable_hash(f"{cfg.seed}|{name}") % (2 ** 32))
+        recs = [by[l][i] for l in cfg.anchors for i in sorted(rng.permutation(len(by[l]))[: math.ceil(cfg.k_pool / len(cfg.anchors))])]
+        if cfg.compass != "corrected":
+            return recs
+        with self.averaged():
+            center = M.E[: len(cfg.anchors)].detach().mean(0)
+            words = translate(self.fleet, self.data, recs, M.hub_lang, {l: center for l in cfg.anchors}, 1)
+        return [{**r, "words": h} for r, h in zip(recs, words)]
 
     def keep_before_c(self) -> None:
         """Weights after stage K and before any label-free round: where the guard returns to and where the ablations of stage C start."""
