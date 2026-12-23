@@ -174,6 +174,7 @@ class Trainer:
         if self.stage != name:
             self.stage, self.k = name, 0
         cfg, n = self.cfg, len(self.fleet.models)
+        seed_all(cfg.seed + stable_hash(name) % 10 ** 6 + self.k)  # dropout does not depend on what ran before this stage
         pre = Prefetcher(lambda s: [build(s, g) for g in range(n)], self.k, steps)
         bar = tqdm(total=steps, initial=self.k, desc=f"stage {name}", mininterval=2.0, leave=not self.quiet, disable=self.quiet)
         avg: Dict[str, float] = {}
@@ -254,7 +255,9 @@ class Trainer:
         gold = SpeechSampler(data.train, cfg, "gold")
         if not self.resume() and start_from:                      # ablations of stage C only: share stages A, B and K
             self.load_weights(start_from)
+            self.best = load_json(start_from[:-3] + ".json")      # the guard after stage C compares with the same score as in the full variant
             self.done = ["A", "B", "B-loaded"] + (["K"] if cfg.k_steps else [])
+            self.keep_before_c()
         gb = lambda tag, aug: lambda s, g: make_batch(M, data, gold(s + 7 * stable_hash(tag) % 10 ** 6, g, self.share), s, f"{tag}{g}", aug)
 
         # A. the hub learns to read the frozen spine
@@ -281,6 +284,10 @@ class Trainer:
             self.save_step()
         # K. the compass, on frozen weights
         self.stage_k("K", cfg.k_steps)
+        if not self.stage.startswith("C") and not any(d.startswith("C") for d in self.done) and not os.path.exists(os.path.join(self.ckpt_dir, "before_c.pt")):
+            self.keep_before_c()
+        if not self.stage.startswith("C") and not any(d.startswith("C") for d in self.done):
+            self.set_weights(self.ema)                            # stage C starts from the averaged weights, exactly as its ablations do
         # C. label-free rounds
         n_c = cfg.c_rounds if cfg.labelfree and cfg.adapter != "none" else 0
         for r in range(n_c):
@@ -319,7 +326,8 @@ class Trainer:
                 self.exit_gate("C: labelled languages keep their quality", ok, f"valid chrF++ {v['chrf']:.1f} vs {self.best.get('chrf', 0):.1f} after B")
             if not ok:
                 E = self.ema["chart.E"].clone()
-                self.load_weights("best_b.pt")
+                back = "before_c.pt" if os.path.exists(os.path.join(self.ckpt_dir, "before_c.pt")) else "best_b.pt"
+                self.load_weights(back)                           # the adapters of stage B together with the compass trained on them
                 with torch.no_grad():
                     M.E.copy_(E)
                 self.fleet.broadcast()
@@ -366,7 +374,11 @@ class Trainer:
             self.opt.state.clear()
         else:
             self.done.append(name)
-        self.save_weights("stage_k.pt", self.ema)
+
+    def keep_before_c(self) -> None:
+        """Weights after stage K and before any label-free round: where the guard returns to and where the ablations of stage C start."""
+        save_json(self.best, os.path.join(self.ckpt_dir, "before_c.json"))
+        self.save_weights("before_c.pt", self.ema)
 
     def validate_images(self, first: int) -> None:
         M, st = self.fleet.main, self.data.images("train")

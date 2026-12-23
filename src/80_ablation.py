@@ -29,7 +29,7 @@ STAGE_C_ONLY = ("gate", "gate_views", "gate_dir", "locate", "k_steps", "c_rounds
 
 
 def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
-    root, rows = os.path.join(cfg.run_dir, "ablation"), []
+    root, rows = os.path.join(cfg.run_dir, "ablations"), []
     todo = [(s, a) for s in ABLATION_SEEDS for a in ABLATIONS if (not ABLATION_ONLY or a[0] == "full" or any(k in a[0] for k in ABLATION_ONLY))
             and not (cfg.world == "synth" and a[0] == "no text and ASR tasks")]
     for seed, (name, change, why) in todo:
@@ -43,7 +43,7 @@ def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
                         seed=cfg.seed + 100 + seed).replace(**change)
         t0 = time.time()
         fleet.build(c)
-        full_k = os.path.join(root, f"full_s{seed}", "checkpoints", "stage_k.pt")
+        full_k = os.path.join(root, f"full_s{seed}", "checkpoints", "before_c.pt")
         share = name != "full" and set(change) <= set(STAGE_C_ONLY) and os.path.exists(full_k)
         tr = Trainer(fleet, data, d, quiet=True)
         tr.fit(vision=False, start_from=full_k if share else "")
@@ -66,10 +66,10 @@ def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
         save_json(r, res)
         rows.append(r)
         for f in glob.glob(os.path.join(d, "checkpoints", "*.pt")):         # only the full variant's stage K weights are needed again
-            if not (name == "full" and f.endswith("stage_k.pt")):
+            if not (name == "full" and f.endswith("before_c.pt")):
                 os.remove(f)
         LOG.info(f"[ablation] {name} (seed {seed}, {r['minutes']:.1f} min): " + " | ".join(f"{ro} chrF++ {v['chrf']:.1f} BLEU {v['bleu']:.1f}" for ro, v in r["roles"].items()))
-    for f in glob.glob(os.path.join(root, "full_s*", "checkpoints", "stage_k.pt")):
+    for f in glob.glob(os.path.join(root, "full_s*", "checkpoints", "before_c.pt")):
         s = re.search(r"full_s(\d+)", f).group(1)
         if all(os.path.exists(os.path.join(root, re.sub(r"\W+", "_", a[0]).strip("_") + f"_s{s}", "result.json")) for sd, a in todo if str(sd) == s):
             os.remove(f)

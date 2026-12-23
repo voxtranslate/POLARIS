@@ -257,7 +257,7 @@ def main() -> Dict[str, Any]:
             save_json({"ok": 1}, done_flag("infer"))
         if "report" in STAGES:                                 # once before the long ablations, so a full report always exists
             build_report(cfg, data, [])
-        abl = run_ablations(fleet, data, cfg) if "ablate" in STAGES else [load_json(p) for p in sorted(glob.glob(os.path.join(cfg.run_dir, "ablation", "*", "result.json")))]
+        abl = run_ablations(fleet, data, cfg) if "ablate" in STAGES else [load_json(p) for p in sorted(glob.glob(os.path.join(cfg.run_dir, "ablations", "*", "result.json")))]
         if "ablate" in STAGES and need_model:                  # give the full model back to the notebook
             fleet.build(cfg)
             Trainer(fleet, data, cfg.run_dir).load_weights(final)
@@ -266,7 +266,7 @@ def main() -> Dict[str, Any]:
         LOG.info(f"[done] everything is in {cfg.run_dir}")
     except OutOfTime as e:
         LOG.info(f"[time] stopping cleanly ({e}). State is saved; run the cell again (Kaggle: attach this output as input) to continue.")
-        abl = [load_json(p) for p in sorted(glob.glob(os.path.join(cfg.run_dir, "ablation", "*", "result.json")))]
+        abl = [load_json(p) for p in sorted(glob.glob(os.path.join(cfg.run_dir, "ablations", "*", "result.json")))]
         with contextlib.suppress(Exception):
             build_report(cfg, None, abl)
     return out
