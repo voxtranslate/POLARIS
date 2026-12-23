@@ -204,6 +204,35 @@ class Evaluator:
             LOG.info(f"[place] {l:>4}: " + " | ".join(f"{k} {v['chrf']:.1f}" for k, v in out[l].items()))
         return out
 
+    def displacement(self) -> Dict:
+        """What if the compass were wrong?  Every language without labels is moved from its position towards the centre of the chart.
+        The gate is the one calibrated for normal use: it is not told about the displacement."""
+        cfg = self.cfg
+        if cfg.adapter != "chart":
+            return {}
+        c = self.M.E[: len(cfg.anchors)].detach().mean(0)
+        out: Dict[str, Dict] = {}
+        for l in cfg.labelfree + cfg.dark:
+            def run(l=l):
+                P, e, r = self.reranker(), self.coords()[l].to(c), {}
+                rs = self.test_recs(l, max(60, cfg.eval_cap_other))
+                for d in (0.0, 0.33, 0.67, 1.0):
+                    o = observe_all(self.fleet, self.data, [(rs, e + d * (c - e), "")], f"displaced {l} {d:.0%}")
+                    gold = [self.data.ref[self.hub][x["sid"]] for x in o["recs"]]
+                    pick, raw, _ = P.judge(o)
+                    first, best = [x[0] for x in o["cand"]], [x[j] for x, j in zip(o["cand"], pick)]
+                    err = lambda hs: np.array([1 - sent_chrf(h, g) / 100 for h, g in zip(hs, gold)])
+                    S = gate_scores(o, raw, cfg.gate_beams)
+                    r[f"{d:.2f}"] = {"first": self.score(first, gold, self.hub), "parallax": self.score(best, gold, self.hub),
+                                     "aurc": {k: risk_coverage(v, err(best if k == "parallax" else first))[2] for k, v in S.items()}}
+                return r
+            out[l] = cached(os.path.join(self.dir, f"displacement_{l}.json"), run)
+        for d in next(iter(out.values())):
+            m = lambda f: float(np.mean([f(x[d]) for x in out.values()]))
+            LOG.info(f"[displace] {float(d):.0%} towards the centre: chrF++ best beam {m(lambda x: x['first']['chrf']):.1f}, parallax {m(lambda x: x['parallax']['chrf']):.1f} | AURC confidence "
+                     f"{m(lambda x: x['aurc']['confidence']):.3f}, parallax {m(lambda x: x['aurc']['parallax']):.3f}")
+        return out
+
     def fidelity(self) -> Dict:
         """Energy against translation loss at many chart positions per language (labels are read only here, to check)."""
         cfg = self.cfg
@@ -236,7 +265,7 @@ class Evaluator:
         return r
 
     def everything(self) -> Dict:
-        r = {"s2tt": {l: {k: v for k, v in x.items() if k != "outputs"} for l, x in self.s2tt().items()}, "placement": self.placement(), "fidelity": self.fidelity(),
+        r = {"s2tt": {l: {k: v for k, v in x.items() if k != "outputs"} for l, x in self.s2tt().items()}, "placement": self.placement(), "fidelity": self.fidelity(), "displacement": self.displacement(),
              "directions": self.directions(), "retrieval": self.retrieval(), "forgetting": self.forgetting()}
         if self.cfg.v_steps:
             r["images"] = self.images()

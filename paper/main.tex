@@ -1,0 +1,172 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,microtype,amsmath,amssymb,amsthm,booktabs,graphicx,xcolor,caption,subcaption,float,adjustbox,enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep}
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb{R}}
+\DeclareMathOperator{\diag}{diag}\DeclareMathOperator{\sign}{sign}
+% ---- results are read from synth/ (controlled study) and real/ (Kaggle run).  scripts/build_paper.py fills both folders.
+\newcommand{\pending}[1]{\fbox{\parbox{0.92\linewidth}{\centering\small\color{gray} Pending: \texttt{\detokenize{#1}} is filled in by \texttt{scripts/build\_paper.py} from the \texttt{paper\_bundle.zip} of the GPU run.}}}
+\newcommand{\ptable}[4]{\begin{table}[H]\centering\caption{#3}\label{#4}\IfFileExists{#1/tables/#2.tex}{\adjustbox{max width=\linewidth}{\input{#1/tables/#2.tex}}}{\pending{#1/tables/#2}}\end{table}}
+\newcommand{\pfig}[5]{\begin{figure}[H]\centering\IfFileExists{#1/figures/#2.pdf}{\includegraphics[width=#5\linewidth]{#1/figures/#2.pdf}}{\pending{#1/figures/#2}}\caption{#3}\label{#4}\end{figure}}
+\InputIfFileExists{synth/numbers.tex}{}{}
+\InputIfFileExists{real/numbers.tex}{}{}
+\providecommand{\num}[1]{\ifcsname n@#1\endcsname\csname n@#1\endcsname\else\textcolor{red}{[#1]}\fi}
+
+\title{\textbf{POLARIS}: Locating Unlabelled Languages in an Adapter Chart\\with a Taught Energy, and Checking Pseudo-Labels by Parallax}
+\author{Draft -- built automatically from the runs in this repository}
+\date{\today}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Most languages have recordings but no translations. We ask how far one frozen multilingual speech-and-text model can be carried to such languages
+without a single label. POLARIS (\emph{Pseudo-labeled Omnimodal Latent-predictive Adapter-bridged Representation and Interlingua Synthesis}) makes
+two contributions. \textbf{(1)~Sky chart and compass.} Every language is a point in a 16-dimensional chart; its adapter is linear in the point, and the
+origin is the untouched model. A small joint-embedding predictive pair is taught, on labelled languages, to \emph{order} positions of the chart the way the
+translation loss orders them; a new language is then located by descending this label-free energy on raw audio. The usual self-prediction error does not
+have this property. \textbf{(2)~Chart parallax.} A model reading a recording once agrees with itself even when wrong. We translate the same audio
+from several nearby positions, let every viewpoint judge every proposal, and learn how the shift of a likelihood predicts the error of a
+pseudo-label. In a controlled world where the truth is known, a language placed by the compass reaches chrF++ \num{placeCompass} without labels, against \num{placeEntropy} by entropy
+minimisation, \num{placeNearest} with the nearest language and \num{placeCentroid} with an average adapter. A layer ledger splits the improvement over
+layers and is verified by removing them. The study on 20 low-resource languages of FLEURS, four of them never seen before testing, runs on two T4 GPUs from one notebook cell;
+its tables are included here once that run has finished.
+\end{abstract}
+
+\section{Introduction}
+Speech translation works well where parallel data exist. For most African languages the usual resource is a few hours of recordings, and often no text.
+Three strategies dominate: fine-tuning a large model on what labels there are \cite{seamless,seamlessnature}, self-training on pseudo-labels, and adapters that can be recombined for a
+new language \cite{emea,zgul}. The last two share a weakness: something has to judge, without labels, whether the model has become better. In practice this judge is the model's own
+entropy or confidence, which rewards being certain rather than being right \cite{entropyenigma}.
+
+POLARIS replaces the judge twice.
+\begin{itemize}
+\item \textbf{Which adapter?} We \emph{teach} the judge. Where labels exist we can observe which of two adapters translates better, so we train a label-free energy to agree. It is then used where labels do not exist (Section~\ref{sec:compass}).
+\item \textbf{Which pseudo-label?} We \emph{move} the judge. A correct translation keeps its likelihood when the viewpoint shifts; an artefact of one adapter does not (Section~\ref{sec:parallax}).
+\end{itemize}
+Both rest on one object, a linear chart of adapters around a frozen model, which also gives exact protection of high-resource languages and a natural path along which to ask which layers did the work (Section~\ref{sec:ledger}).
+
+\section{Related work}
+\textbf{Generated adapters.} Contextual parameter generation \cite{cpg} and MAD-G \cite{madg} generate weights from language embeddings or typology. A new language there needs typological features or labels.
+\textbf{Adapting without labels.} EMEA \cite{emea} mixes adapters by minimising output entropy; ZGUL \cite{zgul} learns a fusion from typology. Test-time training \cite{ttt} descends a self-supervised loss, MT3 \cite{mt3} meta-learns the starting point,
+and conjugate pseudo-labels \cite{conjugate} derive the unsupervised loss from the supervised one. Closest to our compass is Self-Critique and Adapt \cite{sca}, which meta-learns a label-free loss by unrolling inner gradient steps for few-shot classification.
+We need no unrolled gradients: the energy is trained only to order pairs of adapters, its form is a JEPA prediction error, and its purpose is to place a language in a low-dimensional chart.
+\textbf{Latent prediction.} JEPA models predict representations rather than inputs \cite{ijepa}; SIGReg \cite{lejepa} avoids collapse. We use both, and find that the plain JEPA error is \emph{not} informative about adapter quality.
+\textbf{Pseudo-labels.} Monte-Carlo dropout \cite{fomicheva,sequst}, LoRA ensembles \cite{loraens} and ensemble diversity \cite{tsim} estimate reliability from random or separately trained variants of a model, and \cite{dinh} perturbs the input. Our variants are positions of one chart and follow directions between real languages; an ablation replaces these directions by random ones. Self-training is established for speech translation \cite{pino}. Confidence thresholds and strong-view training \cite{fixmatch} are standard; we compare against confidence, a four-part gate (confidence, entropy, round trip, length) and agreement between hypotheses. Thresholds use conformal risk control \cite{crc}.
+\textbf{Low-resource speech translation.} Recent systems scale coverage \cite{omniasr,omnisonar}, align languages with parallel speech \cite{potsa}, or build new benchmarks \cite{naija}. They are complementary: any of them could serve as the spine. The full audit is in \texttt{docs/LITERATURE.md}.
+
+\section{Method}
+\subsection{Spine and shared memory}
+The spine is SeamlessM4T~v2 large \cite{seamless}, frozen. Speech, text and images all write the same object, the memory read by the text decoder: speech through the conformer, text through the text encoder, images through frozen SigLIP~2 patches \cite{siglip2} and a three-layer bridge.
+A \emph{hub} pools any memory into $K$ meaning tokens. It is trained by latent prediction: speech predicts the code of its translation, a text the code of the same sentence in another language, with an averaged teacher and SIGReg. The predicted English code conditions the decoder memory through a zero-initialised cross-attention.
+
+\subsection{Sky chart}\label{sec:chart}
+Each adapted linear map $l$ of the spine receives
+\begin{equation}
+\Delta W_l(e)=B_l\,\diag(H_l e)\,A_l ,\qquad e\in\R^{d},\; d=16 ,
+\end{equation}
+where $A_l,B_l,H_l$ are shared by all languages and $e$ is the position of one language. Since $\Delta W_l$ is linear in $e$: (i)~$e=0$ is \emph{exactly} the frozen spine, so high-resource languages are served at the origin with identical outputs; (ii)~a new language has $d$ unknowns rather than millions; (iii)~the ray $t\mapsto te$ leads from the spine to the language.
+
+\subsection{Compass}\label{sec:compass}
+For an utterance $x$ let $m(x;e)$ be its memory at position $e$, and $\tilde m(x;e)$ the memory when spans of the first adapted layer's input are masked. With a pooler $f$ and predictor $g$ of its own, the compass is
+\begin{equation}
+E(e;x)=1-\cos\big(g(f(\tilde m(x;e))),\,f(m(x;e))\big).
+\end{equation}
+No label enters $E$. After the chart has been trained, everything else is frozen and $f,g$ are trained on labelled languages. Two positions $e_0,e_1$ are drawn (between, beyond, mixtures of and away from languages, and towards the origin), their translation losses $L_0,L_1$ are measured, and with $\delta E=E_1-E_0$, $\delta L=L_1-L_0$,
+\begin{equation}
+\mathcal L_{\text{compass}}=\frac{|\delta L|}{\overline{|\delta L|}}\;\log\!\big(1+\exp(-\sign(\delta L)\,\delta E/\tau)\big).
+\end{equation}
+A language $u$ known only from audio is placed by $\hat e_u=\arg\min_e \frac1n\sum_i E(e;x_i)+\lambda\|(e-\bar e)/\sigma\|^2$: a coarse look at the centre and the labelled languages, then gradient steps on $d$ numbers.
+\begin{proposition}
+Let $\bar E,\bar L$ be the mean energy and mean translation loss on a set $\mathcal S$ of positions, and suppose $|\bar E(e)-(a\bar L(e)+b)|\le\varepsilon$ on $\mathcal S$ with $a>0$. If $\hat e$ minimises $\bar E$ and $e^\star$ minimises $\bar L$ over $\mathcal S$, then $\bar L(\hat e)-\bar L(e^\star)\le 2\varepsilon/a$.
+\end{proposition}
+\begin{proof}
+$a\bar L(\hat e)+b-\varepsilon\le\bar E(\hat e)\le\bar E(e^\star)\le a\bar L(e^\star)+b+\varepsilon$.
+\end{proof}
+The bound is measurable: we report $\varepsilon$, $a$, the rank correlation of $\bar E$ and $\bar L$ and the actual regret for every language, held-out ones included.
+
+\subsection{Chart parallax}\label{sec:parallax}
+From the position $e$ of a language we take $V-1$ further viewpoints $e_v=e+\eta(a_v-e)$ towards its nearest labelled neighbours. Every viewpoint proposes translations, and every viewpoint $v$ judges every proposal $c$ by its mean token negative log-likelihood $\ell_v(c)$. The evidence on $c$,
+\begin{equation}
+\phi(c)=\big(\ell_0,\ \operatorname{mean}_{v>0}\ell_v,\ \min_{v>0}\ell_v,\ \max_{v>0}\ell_v,\ \operatorname{sd}_v\ell_v,\ \log \tfrac1V\textstyle\sum_v p_v(c)\big),
+\end{equation}
+with $p_v$ the posterior of $c$ among the proposals, is invariant to the order of the viewpoints. Its parts are strongly correlated, so they are fused by ridge regression, i.e.\ whitened by their joint covariance, onto the error $1-\text{chrF}/100$ measured on calibration sentences that are never trained on.
+Two precautions mimic deployment. Labelled languages used for calibration stand where the compass would put them if they were new, and may not look from their own trained position. The regularisation and the admission threshold are chosen on predictions for languages \emph{left out} of the regression, and the threshold must keep the finite-sample corrected risk under $\alpha$ for the worst of them \cite{crc}.
+The gate picks a proposal, admits it, and weights it by one minus its calibrated risk. The same rule can be used as a decoder at test time.
+
+\subsection{Layer ledger}\label{sec:ledger}
+Multiply the adapter output of layer $u$ by $s_u$. Along $s=t\mathbf 1$, which is the ray from the spine to the language, the credit $c_u=-\int_0^1\partial L/\partial s_u(t\mathbf 1)\,dt$ satisfies $\sum_u c_u=L(0)-L(1)$ \cite{ig}. We report the violation of this identity, and test each claim: removing the credited layers must remove the improvement, and keeping only them must keep it.
+
+\subsection{Schedule}
+A:~hub warm-up on the frozen spine. B:~chart, positions and hub on labelled speech (translation, transcription, text translation and latent prediction). K:~compass on frozen weights. C:~two rounds of locating the label-free languages, pseudo-labelling, gating, and training on half gold and half admitted labels with SpecAugment \cite{specaug}. V:~image bridge. Each stage ends with a measured exit gate; model selection reads labelled languages only.
+
+\section{Setup}
+\textbf{Data.} FLEURS \cite{fleurs}: 2{,}000 sentences read in 102 languages, sentence-disjoint official splits. Ten languages are labelled, six are \emph{label-free} (only their training audio is used) and four are \emph{unseen} (only the test split is ever downloaded; a third of its sentences, audio only, places the language and is excluded from scoring). Photos: COCO for training and Crossmodal-3600 \cite{xm3600} for testing.
+\ptable{real}{data}{Languages of the FLEURS study.}{tab:data}
+\textbf{Metrics.} BLEU \cite{sacrebleu} and chrF++ \cite{chrfpp}; every score is shown with its chance level, the same outputs scored against the reference of another sentence. Differences to the spine have 95\,\% paired bootstrap intervals.
+\textbf{Controlled world.} We also build a world in which the mechanism can be verified: 40 concepts, three written languages with their own words and orders, and spoken languages whose acoustics are bent by a linear map depending on three hidden numbers. A tiny SeamlessM4T is pretrained on languages near the origin of that space; six labelled, three label-free and two unseen languages lie further out.
+By construction languages vary along few directions, so this study can show that the compass finds a language and why, \emph{not} that real languages vary in this way.
+
+\section{Controlled study}
+\ptable{synth}{main}{Controlled world: speech to text on the test set.}{tab:s-main}
+\pfig{synth}{scores}{Controlled world: frozen spine and POLARIS.}{fig:s-scores}{0.75}
+\paragraph{The compass finds languages.} Table~\ref{tab:s-place} places label-free and unseen languages with the \emph{same} weights by different rules. The energy orders positions like the translation loss on languages it was never trained on (Table~\ref{tab:s-fid}, Figure~\ref{fig:s-fid}).
+\ptable{synth}{placement}{chrF++ after placing a language by each rule. ``$k$ labels'' minimises the translation loss on $k$ labelled utterances and is a reference that uses labels.}{tab:s-place}
+\ptable{synth}{fidelity}{Does the label-free energy order positions like the translation loss? Regret is in nats of the translation loss.}{tab:s-fid}
+\pfig{synth}{compass_fidelity}{Energy against translation loss; each point is a position in the chart. The ring marks the minimum of the energy.}{fig:s-fid}{1}
+\pfig{synth}{sky_chart}{Learned chart of the controlled world.}{fig:s-chart}{0.9}
+\paragraph{Pseudo-labels.} The admission limit is $\alpha=0.15$; we lowered it from $0.35$ after a pilot in which no label was ever rejected, before running the ablations. Table~\ref{tab:s-gate} compares gates on the same recordings.
+\ptable{synth}{gate}{Pseudo-labelling rounds. Error is $1-\text{chrF++}$; AURC is the area under the risk-coverage curve (lower is better). References were read only for this table.}{tab:s-gate}
+\pfig{synth}{parallax_gate}{Risk against coverage, error correlation of the viewpoints, and error of the admitted labels.}{fig:s-gate}{1}
+\ptable{synth}{displacement}{What if the compass were wrong? Languages without labels are moved from their position towards the centre of the chart; the gate is not told (test set, mean over languages).}{tab:s-disp}
+\paragraph{Ablations.} All variants use the same short schedule (Table~\ref{tab:s-abl}); variants of placement and gate share the weights of the full model up to stage C.
+\ptable{synth}{ablation}{Ablations in the controlled world (mean $\pm$ standard deviation over \num{seeds} training seeds; the world and its test set are fixed). Every gate admits the same number of labels.}{tab:s-abl}
+\paragraph{Which layers?} \
+\pfig{synth}{ledger}{Layer ledger of the controlled world.}{fig:s-ledger}{0.8}
+\pfig{synth}{ledger_interventions}{Improvement left after removing layers, or keeping only some.}{fig:s-iv}{1}
+\ptable{synth}{ledger}{Completeness of the ledger.}{tab:s-ledger}
+\IfFileExists{synth/discussion.tex}{\input{synth/discussion.tex}}{}
+
+\section{FLEURS and Crossmodal-3600}
+\ptable{real}{main}{Speech to English on FLEURS test.}{tab:main}
+\pfig{real}{scores}{Frozen spine and POLARIS on 20 languages.}{fig:scores}{1}
+\ptable{real}{placement}{Placing label-free and unseen languages (chrF++).}{tab:place}
+\ptable{real}{fidelity}{Compass fidelity on real languages.}{tab:fid}
+\pfig{real}{sky_chart}{The chart of real languages.}{fig:chart}{0.95}
+\ptable{real}{gate}{Pseudo-labelling rounds.}{tab:gate}
+\ptable{real}{displacement}{Decoding by parallax when a language is misplaced on purpose.}{tab:disp}
+\ptable{real}{directions}{Other directions, including targets that were never paired with speech in training.}{tab:dir}
+\ptable{real}{retrieval}{Search in the hub: speech or photo query, English text candidates.}{tab:ret}
+\ptable{real}{images}{Captioning on Crossmodal-3600.}{tab:img}
+\ptable{real}{forgetting}{High-resource languages at the origin of the chart.}{tab:forget}
+\ptable{real}{ablation}{Ablations on FLEURS.}{tab:abl}
+\subsection{Which layers are responsible?}
+\pfig{real}{ledger}{Layer ledger: share of the improvement credited to each adapted layer.}{fig:ledger}{1}
+\ptable{real}{ledger_top}{Layers with the largest share.}{tab:top}
+\pfig{real}{ledger_interventions}{Causal check of the ledger.}{fig:iv}{1}
+\pfig{real}{layer_bypass}{Loss increase when a layer of the spine is skipped.}{fig:bypass}{1}
+\pfig{real}{hub_space}{The hub before and after training.}{fig:hub}{0.95}
+\pfig{real}{speech_occlusion}{Which part of the audio does each output word need?}{fig:occ}{1}
+
+\section{Comparison with published systems}
+Protocols differ in training data, languages averaged and normalisation. The controlled comparison is against the frozen spine and its cascade (Table~\ref{tab:main}), run on the same files with the same scorer; Table~\ref{tab:lit} gives context.
+Table~\ref{tab:pub} lists published scores per language; since the spine is public, its column in our run must reproduce the published one, which checks our data and scoring.
+\ptable{real}{published}{FLEURS test, speech to English, BLEU. The first four columns are copied from the tables of \cite{seamless}; the last two are our run (``--'': run pending).}{tab:pub}
+\begin{table}[H]\centering\caption{Published results, as reported by their authors.}\label{tab:lit}
+\IfFileExists{literature.tex}{\adjustbox{max width=\linewidth}{\input{literature.tex}}}{\pending{literature}}\end{table}
+
+\section{Limitations}
+(1)~The controlled world favours a low-dimensional chart; whether 16 numbers suffice for real languages is an empirical question that Table~\ref{tab:place} answers. (2)~The compass is trained on few labelled languages; for a language unlike all of them the ordering may fail, which can only be detected with some labels.
+(3)~FLEURS is read speech with about 2{,}000 sentences; conversational speech is harder. (4)~The finite-sample correction of the gate assumes that a new language behaves like the worst labelled one. (5)~SeamlessM4T may have seen sentences of FLORES, on which FLEURS is built, during pretraining; this affects spine and POLARIS alike. (6)~SeamlessM4T is released for non-commercial use.
+
+\section{Reproducing and updating this document}
+Running \texttt{POLARIS\_single\_cell.ipynb} writes \texttt{paper\_bundle.zip}. \texttt{python scripts/build\_paper.py --real paper\_bundle.zip} copies tables, figures and in-text numbers into place and rebuilds this PDF.
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+\end{document}

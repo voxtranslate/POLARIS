@@ -1,8 +1,45 @@
 # ======================================================================================================================
 # 21. PUBLISHED RESULTS, for the comparison table.  Protocols differ: see the last column before comparing any two numbers.
 # ======================================================================================================================
-LITERATURE: List[Dict[str, str]] = []
-#@@LITERATURE@@
+# Speech to English on the FLEURS test set, BLEU, copied from Tables 65 and 66 of "Seamless" (arXiv 2312.05187):
+#        Whisper large-v2, AudioPaLM-2-8B-AST, SeamlessM4T large v1, SeamlessM4T large v2 (the spine used here)
+PUBLISHED_SYSTEMS = ("Whisper large-v2", "AudioPaLM-2-8B", "SeamlessM4T large v1", "SeamlessM4T large v2")
+PUBLISHED: Dict[str, Tuple] = {
+    "yor": (1.4, 0.7, 13.71, 14.66),
+    "ibo": (None, 0.3, 1.28, 2.68),
+    "swh": (7.2, 9.1, 26.16, 31.14),
+    "lug": (None, 1.6, 16.86, 18.41),
+    "nya": (None, 1.4, 17.3, 19.41),
+    "sna": (1.8, 0.4, 2.86, 3.17),
+    "zul": (None, 1.9, 6.4, 10.38),
+    "luo": (None, 0.6, 0.73, 0.95),
+    "amh": (1.9, 3.8, 17.11, 21.67),
+    "som": (0.7, 0.9, 15.51, 17.91),
+    "hau": (0.4, 0.6, 0.44, 0.69),
+    "lin": (1.0, 0.7, 1.07, 1.3),
+    "wol": (None, 0.3, 1.21, 1.67),
+    "nso": (None, 1.1, 2.04, 2.8),
+    "umb": (None, 0.9, 0.83, 0.97),
+    "xho": (None, 0.2, 3.98, 7.2),
+    "ful": (None, 0.29, 0.81, 0.89),
+    "kam": (None, 1.6, 2.61, 2.8),
+    "mri": (10.2, 1.2, 1.09, 1.28),
+    "kea": (None, 29.4, 27.61, 29.96),
+}
+_F = "FLEURS X>eng"
+LITERATURE: List[Dict[str, str]] = [dict(zip(("system", "task", "metric", "value", "setting", "source"), r)) for r in (
+    ("SeamlessM4T large v2", _F, "BLEU", "23.7", "mean of 101 languages, computed from the per-language tables", "arXiv 2312.05187, Tab. 65-66"),
+    ("SeamlessM4T large v1", _F, "BLEU", "21.4", "101 languages", "arXiv 2511.09690, Tab. 14"),
+    ("OmniASR-LLM 7B", _F, "BLEU", "20.8", "101 languages, supervised", "arXiv 2511.09690, Tab. 14"),
+    ("OmniASR-LLM 3B", _F, "BLEU", "19.4", "101 languages, supervised", "arXiv 2511.09690, Tab. 14"),
+    ("OmniSONAR speech 7B", _F, "BLEU", "21.4", "101 languages, encoder trained on transcription only", "arXiv 2603.16606, Tab. 9"),
+    ("Whisper large-v2", _F, "BLEU", "17.9", "81 languages", "arXiv 2511.09690, Tab. 14"),
+    ("AudioPaLM-2-8B-AST", _F, "BLEU", "19.7", "81 languages", "arXiv 2511.09690, Tab. 14"),
+    ("POTSA", "FLEURS X>zho", "BLEU", "31.8", "five high-resource source languages", "arXiv 2511.09232, Tab. 1"),
+    ("POTSA", "FLEURS X>zho", "BLEU", "20.8", "source languages without training data (zero-shot)", "arXiv 2511.09232, Tab. 1"),
+    ("SeamlessM4T v2, zero-shot", "NaijaS2ST X>eng", "chrF++", "27.4", "Hausa, Igbo, Naija, Yoruba; other test set", "arXiv 2604.16287, Tab. 4"),
+    ("SeamlessM4T v2, fine-tuned on all four", "NaijaS2ST X>eng", "chrF++", "39.0", "same, with labels for every language", "arXiv 2604.16287, Tab. 4"),
+)]
 
 
 # ======================================================================================================================
@@ -72,6 +109,13 @@ def build_report(cfg: Config, data: Optional[Data], abl: List[Dict]) -> Dict:
                                  paired, *[fmt(float(np.mean([x[m] for x in v[s]]))) for s in ("spine", "polaris")]])
         if rows:
             write_table(T, "directions", ["Direction", "Languages", "Metric", "#", "Paired in training", "Spine", "POLARIS"], rows, align="lllrlrr")
+        if ev.get("displacement"):
+            D = ev["displacement"]
+            q = lambda d, f: float(np.mean([f(x[d]) for x in D.values()]))
+            G = list(next(iter(next(iter(D.values())).values()))["aurc"])
+            write_table(T, "displacement", ["Moved towards the centre (%)", "chrF++ best beam", "chrF++ parallax", *[f"AURC {g}" for g in G]],
+                        [[f"{100 * float(d):.0f}", fmt(q(d, lambda x: x["first"]["chrf"])), fmt(q(d, lambda x: x["parallax"]["chrf"])), *[fmt(q(d, lambda x, g=g: x["aurc"][g]), 3) for g in G]]
+                         for d in next(iter(D.values()))], align="r" * (3 + len(G)))
         R = ev["retrieval"]
         write_table(T, "retrieval", ["Query", "Candidates", "R@1 spine", "R@1", "R@5", "R@10"],
                     [[lang_name(l) + (" speech" if l != "photo>text" else ""), r["polaris"]["candidates"], fmt(r.get("spine", {}).get("R@1")), *[fmt(r["polaris"][f"R@{k}"]) for k in (1, 5, 10)]] for l, r in R.items()])
@@ -106,6 +150,18 @@ def build_report(cfg: Config, data: Optional[Data], abl: List[Dict]) -> Dict:
                 pe = [r["pseudo_error"] for r in by[n] if r["pseudo_error"] is not None]
                 rows.append([n, *[ms([r["roles"][ro]["chrf"] for r in by[n]]) for ro in roles], "" if n == "full" else f"{np.mean(d):+.1f}", fmt(float(np.mean(pe)), 3) if pe else "--"])
         write_table(T, "ablation", ["Variant", *[f"chrF++ {ro}" for ro in roles], "Diff. on languages without labels", "Error of admitted labels"], rows)
+    s2tt = (res.get("eval") or {}).get("s2tt") or {}
+    if cfg.world == "real":                                       # our run next to the published per-language scores
+        rows = []
+        for l in (*cfg.anchors, *cfg.labelfree, *cfg.dark):
+            if l in PUBLISHED:
+                r = s2tt.get(l)
+                rows.append([lang_name(l), role_of(cfg, l), *[fmt(v) for v in PUBLISHED[l]], fmt(r["spine"]["bleu"]) if r else "--", fmt(r["polaris"]["bleu"]) if r else "--"])
+        for ro in ("labelled", "label-free", "unseen"):
+            q = [r for r in rows if r[1] == ro]
+            if q:
+                rows.append([f"mean, {ro}", "", *[fmt(float(np.mean([float(r[j]) for r in q]))) if all(r[j] != "--" for r in q) else "--" for j in range(2, len(q[0]))]])
+        write_table(T, "published", ["Language", "Role", *PUBLISHED_SYSTEMS, "spine, our run", "POLARIS"], rows, align="llrrrrrr")
     if LITERATURE:
         rows = [[r["system"], r["task"], r["metric"], r["value"], r["setting"], r["source"]] for r in LITERATURE]
         write_table(T, "literature", ["System", "Task", "Metric", "Value", "Setting", "Source"], rows, align="llllll")

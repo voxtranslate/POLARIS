@@ -566,7 +566,7 @@ class Polaris(nn.Module):
 # ======================================================================================================================
 def pretrain_synth_spine(cfg: Config, data: Data, tok, root: str) -> Dict:
     """The synthetic study needs a 'foundation model': a tiny Seamless trained on the pivot languages and on speech near z = 0."""
-    path = os.path.join(root, f"synth_spine_{cfg.syn_dim}_{cfg.syn_spine_steps}_{cfg.syn_sentences}.pt")
+    path = os.path.join(root, f"synth_spine_{cfg.syn_dim}_{cfg.syn_spine_steps}_{cfg.syn_sentences}" + ("" if cfg.syn_world == 1234 else f"_w{cfg.syn_world}") + ".pt")
     if os.path.exists(path):
         return torch.load(path, weights_only=True)
     LOG.info("[synth] pre-training the tiny spine (once, cached)")

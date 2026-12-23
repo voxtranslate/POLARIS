@@ -416,6 +416,7 @@ class Config:
     # --- parallax
     gate: str = "parallax"                    # parallax | confidence | fourgate | agreement | none
     gate_views: int = 4                       # viewpoints: the language's position and gate_views - 1 neighbours
+    gate_dir: str = "neighbours"              # neighbours | random (same distance, random direction: the control experiment)
     gate_eta: float = 0.5                     # how far each viewpoint moves towards its neighbour
     gate_risk: float = 0.45                   # admitted-label error the calibration must stay under (1 - chrF/100)
     gate_beams: int = 4
@@ -453,6 +454,7 @@ class Config:
     syn_sentences: int = 700
     syn_spine_steps: int = 1400
     syn_dim: int = 96
+    syn_world: int = 1234                     # another number is another world: new words, sounds, languages and spine
     syn_noise: float = 1.1                    # recording noise of the study languages (the spine was trained with 0.55)
     syn_far: float = 3.0                      # how far the study languages are from what the spine was trained on
 
@@ -480,7 +482,7 @@ _SYN = dict(world="synth", anchors=("a0", "a1", "a2", "a3", "a4", "a5"), labelfr
             a_steps=150, b_steps=700, k_steps=250, c_rounds=2, c_steps=200, v_steps=300, max_frames=3200, max_bs=32, v_bs=32, lr=2e-3, lr_chart=1e-2, lr_hub=1e-3, lr_compass=2e-3,
             warmup=40, eval_every=175, save_every=175, valid_per_lang=24, beams=1, eval_bs=64, gate_beams=2, eval_cap=0, eval_cap_other=100, max_new_tokens=14,
             fix_steps=40, fix_utts=96, ledger_utts=48, abl_a=100, abl_b=400, abl_k=150, abl_c=150, abl_eval_cap=100, tts=False, t2i="", label_smoothing=0.05,
-            gate_risk=0.35, ema=0.99, ema_eval=0.98, lora_dropout=0.0)
+            gate_risk=0.15, ema=0.99, ema_eval=0.98, lora_dropout=0.0)
 
 PRESETS: Dict[str, Dict[str, Any]] = {
     "kaggle_t4x2": {},

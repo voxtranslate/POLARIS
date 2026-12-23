@@ -15,6 +15,7 @@ ABLATIONS: List[Tuple[str, Dict[str, Any], str]] = [
     ("gate: four gates", dict(gate="fourgate"), "innovation 2: confidence + entropy + round trip + length (the original blueprint)"),
     ("gate: none", dict(gate="none"), "innovation 2: every pseudo-label is used"),
     ("gate: one viewpoint", dict(gate_views=1), "innovation 2: the same risk model without moving the viewpoint"),
+    ("gate: random viewpoints", dict(gate_dir="random"), "innovation 2: moves of the same size in random directions, as in Monte-Carlo dropout"),
     ("no label-free rounds", dict(c_rounds=0), "value of stage C"),
     ("shared LoRA", dict(adapter="shared", locate="centroid"), "chart: one adapter for all languages (ordinary fine-tuning)"),
     ("one LoRA per language", dict(adapter="separate", locate="entropy"), "chart: separate adapters, mixed by entropy for new languages (EMEA)"),
@@ -23,7 +24,7 @@ ABLATIONS: List[Tuple[str, Dict[str, Any], str]] = [
     ("no SIGReg", dict(w_sig=0.0), "hub: no collapse protection besides the averaged teacher"),
     ("no text and ASR tasks", dict(w_asr=0.0, w_mt=0.0), "auxiliary supervised tasks"),
 ]
-STAGE_C_ONLY = ("gate", "gate_views", "locate", "k_steps", "c_rounds", "pseudo_share", "c_steps")
+STAGE_C_ONLY = ("gate", "gate_views", "gate_dir", "locate", "k_steps", "c_rounds", "pseudo_share", "c_steps")
 
 
 def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:

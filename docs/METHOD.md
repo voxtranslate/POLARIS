@@ -31,9 +31,14 @@ look at the centre and the anchors, then gradient descent on the mean energy ove
 If `|E - (aL + b)| <= eps` on the searched set (`a > 0`), the position found loses at most `2 eps / a` against the best one.
 
 ## The parallax gate
-Views: hub codes of the translations into each pivot, plus the code predicted from speech. Errors: `cov(vec R) = C (x) S`, estimated on calibration sentences by
-flip-flop. `mu = w'X`, `w = C^-1 1 / (1'C^-1 1)`; misfit `T = tr(S^-1 R' C^-1 R) / ((M-1) q)`. The English n-best entry closest to `mu` is chosen; `T`, likelihood, entropy
-and energy feed a risk model; the threshold must hold for the worst labelled language when that language is left out of the risk model.
+Viewpoints: the position `e` of the language and `e + eta (a_v - e)` for its nearest labelled neighbours `a_v`. Each viewpoint translates the audio, and each scores
+every proposal `c` with its mean token negative log-likelihood `l_v(c)`. Evidence: `l_0`, mean / min / max of the side views, their standard deviation, and the
+posterior of `c` averaged over viewpoints. A ridge regression maps it to the error `1 - chrF/100`; it is fitted on calibration sentences, with the labelled languages placed
+where the compass puts them when treated as new, and never looking from their own trained position. Ridge strength and threshold come from predictions for languages left out
+of the fit, and the threshold must hold for the worst of them. The same rule can decode at test time ("parallax decoding").
+
+An earlier version triangulated a meaning vector from translations into several pivot languages by generalised least squares. In the controlled world it ranked pseudo-labels no
+better than plain confidence, so it was replaced.
 
 ## Data rules
 * Official FLEURS splits, sentence-disjoint across languages (checked at every start). 6 % of training *sentences* are kept for calibration.

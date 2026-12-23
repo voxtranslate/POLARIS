@@ -143,7 +143,11 @@ def viewpoints(M: Polaris, e: torch.Tensor, exclude: str = "") -> List[torch.Ten
     d = ((A - e) ** 2).sum(1)
     ban = M.cfg.anchors.index(exclude) if exclude else -1
     near = [i for i in d.argsort().tolist() if i != ban and float(d[i]) > 1e-6][: M.cfg.gate_views - 1]
-    return [e] + [e + M.cfg.gate_eta * (A[i] - e) for i in near]
+    step = [M.cfg.gate_eta * (A[i] - e) for i in near]
+    if M.cfg.gate_dir == "random":                                # control: the same distances without the languages' directions
+        g = torch.Generator().manual_seed(17)
+        step = [F.normalize(torch.randn(len(e), generator=g), dim=0).to(e) * s.norm() for s in step]
+    return [e] + [e + s for s in step]
 
 
 def flat(h: torch.Tensor) -> np.ndarray:

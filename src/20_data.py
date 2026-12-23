@@ -330,10 +330,10 @@ class SynthWorld:
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        w = np.random.default_rng(77)
+        w = np.random.default_rng(77 if cfg.syn_world == 1234 else 10 ** 6 + cfg.syn_world)
         syl = [a + b for a in "bdfgklmnprstvz" for b in "aeiou"]
         self.words = {l: ["".join(w.choice(syl, 2, replace=False)) + "aeiou"[k] for _ in range(self.N_CONCEPT)] for k, l in enumerate(("p0", "p1", "p2"))}
-        r = np.random.default_rng(1234)                      # the world itself never depends on the run seed
+        r = np.random.default_rng(cfg.syn_world)             # the world itself never depends on the run seed
         self.phones = r.normal(size=(self.N_PHONE, self.PD))
         self.phones /= np.linalg.norm(self.phones, axis=1, keepdims=True) / 1.6
         self.conc = np.stack([r.choice(self.N_PHONE, 2, replace=False) for _ in range(self.N_CONCEPT)])
@@ -386,7 +386,7 @@ class SynthWorld:
 
     def build(self, root: str) -> None:
         cfg = self.cfg
-        d = os.path.join(root, f"synth_{cfg.syn_sentences}_{len(cfg.anchors)}_{cfg.syn_far:g}_{cfg.syn_noise:g}")
+        d = os.path.join(root, f"synth_{cfg.syn_sentences}_{len(cfg.anchors)}_{cfg.syn_far:g}_{cfg.syn_noise:g}" + ("" if cfg.syn_world == 1234 else f"_w{cfg.syn_world}"))
         self.dir = d
         if os.path.exists(os.path.join(d, "done.json")):
             return
