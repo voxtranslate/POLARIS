@@ -26,8 +26,8 @@ def batch_energy(M: Polaris, c: Dict, e: torch.Tensor, mask_seed: int, grad: boo
     gen = torch.Generator().manual_seed(1000 * c["k"] + mask_seed)
     ee = e[None].expand(len(c["m"]), -1)
     with torch.set_grad_enabled(grad), M.amp():
-        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad and M.device.type == "cuda")
-        memm, _ = M.hear_up(M.latent_mask(c["h0"], c["m"], gen), c["m"], ee, ckpt=grad and M.device.type == "cuda")
+        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad and (M.cfg.world == "real" or M.device.type == "cuda"))
+        memm, _ = M.hear_up(M.latent_mask(c["h0"], c["m"], gen), c["m"], ee, ckpt=grad and (M.cfg.world == "real" or M.device.type == "cuda"))
     with torch.set_grad_enabled(grad):
         return M.energy(mem, mm, memm)
 
@@ -37,7 +37,7 @@ def batch_loss(M: Polaris, data: Data, c: Dict, e: torch.Tensor, grad: bool, tex
     ee = e[None].expand(len(c["m"]), -1)
     texts = texts or [data.ref[M.hub_lang][r["sid"]] for r in c["recs"]]
     with torch.set_grad_enabled(grad), M.amp():
-        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad and M.device.type == "cuda")
+        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad and (M.cfg.world == "real" or M.device.type == "cuda"))
         out = M.nll(M.with_hub(mem, mm), mm, texts, [M.hub_lang] * len(texts), want_entropy=entropy)
     return out[1] if entropy else out
 
