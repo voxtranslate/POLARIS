@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the whole single cell (every stage, ablations and report included) on a tiny synthetic world.  CPU, about two minutes.
+# Runs the whole single cell (every stage, ablations and report included) on a tiny synthetic world.  CPU, about four minutes.
 # It checks the plumbing, not the quality: scores of this preset are close to zero.
 set -euo pipefail
 cd "$(dirname "$0")/.."
