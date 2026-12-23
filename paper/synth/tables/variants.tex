@@ -1,0 +1,12 @@
+\begin{tabular}{l r r r r}
+\toprule
+Energy & Loss & chrF++ & Loss minus entropy alone [95\%] & Better\\
+\midrule
+entropy + taught latent part (the compass) & 1.004 & 64.6 & -0.127 [-0.200, -0.072] & 29/30\\
+the same, taught again with other random numbers & 0.988 & 64.8 & -0.142 [-0.247, -0.057] & 27/30\\
+taught latent part alone & 1.041 & 63.7 & -0.090 [-0.271, +0.052] & 20/30\\
+entropy + latent part, not taught & 2.206 & 45.1 & +1.076 [+0.560, +1.630] & 3/30\\
+latent part alone, not taught & 2.916 & 32.5 & +1.785 [+1.229, +2.356] & 0/30\\
+entropy alone & 1.130 & 62.3 &  & \\
+\bottomrule
+\end{tabular}
