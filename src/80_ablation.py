@@ -22,6 +22,7 @@ ABLATIONS: List[Tuple[str, Dict[str, Any], str]] = [
     ("no JEPA hub", _NOJEPA, "hub: no latent prediction, no feedback, confidence gate"),
     ("no hub feedback", dict(hub_feedback=False), "hub: the predicted meaning does not condition the decoder memory"),
     ("no SIGReg", dict(w_sig=0.0), "hub: no collapse protection besides the averaged teacher"),
+    ("zero initialisation", dict(init="zero"), "initialisation: B, feedback output, embeddings and mask token start at zero, as in the original LoRA recipe"),
     ("no text and ASR tasks", dict(w_asr=0.0, w_mt=0.0), "auxiliary supervised tasks"),
 ]
 STAGE_C_ONLY = ("gate", "gate_views", "gate_dir", "locate", "k_steps", "c_rounds", "pseudo_share", "c_steps")

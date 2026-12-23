@@ -380,9 +380,10 @@ class Config:
     adapt_text: bool = True
     adapt_decoder: bool = True
     # --- hub
+    init: str = "common"                      # common: Kaiming / Xavier / scaled normal, no weight starts at zero | zero: only for the ablation
     hub_tokens: int = 8
     hub_dim: int = 512
-    hub_feedback: bool = True                 # the predicted meaning conditions the decoder memory (zero-initialised)
+    hub_feedback: bool = True                 # the predicted meaning conditions the decoder memory (scaled by the position: off at the origin)
     mask_ratio: float = 0.45                  # latent mask of the self-predictive energy
     ema: float = 0.996
     # --- losses

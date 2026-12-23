@@ -63,7 +63,7 @@ We need no unrolled gradients: the energy is trained only to order pairs of adap
 \section{Method}
 \subsection{Spine and shared memory}
 The spine is SeamlessM4T~v2 large \cite{seamless}, frozen. Speech, text and images all write the same object, the memory read by the text decoder: speech through the conformer, text through the text encoder, images through frozen SigLIP~2 patches \cite{siglip2} and a three-layer bridge.
-A \emph{hub} pools any memory into $K$ meaning tokens. It is trained by latent prediction: speech predicts the code of its translation, a text the code of the same sentence in another language, with an averaged teacher and SIGReg. The predicted English code conditions the decoder memory through a zero-initialised cross-attention.
+A \emph{hub} pools any memory into $K$ meaning tokens. It is trained by latent prediction: speech predicts the code of its translation, a text the code of the same sentence in another language, with an averaged teacher and SIGReg. The predicted English code conditions the decoder memory through a cross-attention whose output is multiplied by a learned linear function of the language position $e$ defined below, so it is off at $e=0$.
 
 \subsection{Sky chart}\label{sec:chart}
 Each adapted linear map $l$ of the spine receives
@@ -71,6 +71,8 @@ Each adapted linear map $l$ of the spine receives
 \Delta W_l(e)=B_l\,\diag(H_l e)\,A_l ,\qquad e\in\R^{d},\; d=16 ,
 \end{equation}
 where $A_l,B_l,H_l$ are shared by all languages and $e$ is the position of one language. Since $\Delta W_l$ is linear in $e$: (i)~$e=0$ is \emph{exactly} the frozen spine, so high-resource languages are served at the origin with identical outputs; (ii)~a new language has $d$ unknowns rather than millions; (iii)~the ray $t\mapsto te$ leads from the spine to the language.
+
+\textbf{Initialisation.} No weight starts at zero. LoRA \cite{lora} starts $B$ at zero so that training begins at the pretrained model, but then $\partial L/\partial A_l$, $\partial L/\partial H_l$ and $\partial L/\partial e$ all vanish at the first step because each contains $B_l$ as a factor. In our model $e=0$ already gives back the spine for every $B_l$, so zeros are not needed. We use common choices: Kaiming uniform \cite{kaiming} for $A_l$ and linear layers, Xavier uniform \cite{glorot} for attention projections, and a normal with standard deviation $0.02$ for tokens and position embeddings, divided by $\sqrt{2N}$ for $B_l$ and other layers that write into a residual stream of $N$ adapted layers, as in GPT-2 \cite{gpt2}. Only biases may be zero. Table~\ref{tab:init} lists every group of weights; the code refuses to train if a weight is zero, and an ablation restores the zeros.
 
 \subsection{Compass}\label{sec:compass}
 For an utterance $x$ let $m(x;e)$ be its memory at position $e$, and $\tilde m(x;e)$ the memory when spans of the first adapted layer's input are masked. With a pooler $f$ and predictor $g$ of its own, the compass is
@@ -127,6 +129,7 @@ By construction languages vary along few directions, so this study can show that
 \ptable{synth}{displacement}{What if the compass were wrong? Languages without labels are moved from their position towards the centre of the chart; the gate is not told (test set, mean over languages).}{tab:s-disp}
 \paragraph{Ablations.} All variants use the same short schedule (Table~\ref{tab:s-abl}); variants of placement and gate share the weights of the full model up to stage C.
 \ptable{synth}{ablation}{Ablations in the controlled world (mean $\pm$ standard deviation over \num{seeds} training seeds; the world and its test set are fixed). Every gate admits the same number of labels.}{tab:s-abl}
+\ptable{synth}{init}{Initial values of all trainable weights (controlled world; the real model uses the same rules).}{tab:init}
 \paragraph{Which layers?} \
 \pfig{synth}{ledger}{Layer ledger of the controlled world.}{fig:s-ledger}{0.8}
 \pfig{synth}{ledger_interventions}{Improvement left after removing layers, or keeping only some.}{fig:s-iv}{1}

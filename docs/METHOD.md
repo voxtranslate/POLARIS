@@ -44,3 +44,18 @@ better than plain confidence, so it was replaced.
 * Official FLEURS splits, sentence-disjoint across languages (checked at every start). 6 % of training *sentences* are kept for calibration.
 * Label-free languages: transcripts and translations are never read by training or by any decision. They are read afterwards to measure the gate.
 * Unseen languages: nothing is downloaded but the test split. A third of its sentences (audio only) places the language and is then excluded from its score.
+
+## Initialisation
+
+No trainable weight starts at zero. The chart position `e = 0` gives the frozen spine for any value of the adapters, so the zero `B` of the original LoRA recipe is not needed, and it would block the first gradients of `A`, `H` and `E`.
+
+| Weights | Start |
+|---|---|
+| adapter `A`, linear layers | Kaiming uniform |
+| attention projections | Xavier uniform |
+| adapter `B`, output layer of the hub feedback | normal, 0.02 / sqrt(2 x adapted layers in the tower) |
+| tokens, queries, position embeddings, mask token | normal, 0.02 |
+| `H`, `E`, hub feedback `H` | first axis 1, the others small and normal |
+| biases | uniform (linear layers) or 0 (attention, normalisation) |
+
+The hub feedback is multiplied by a linear function of `e`, so it is off at the origin as well. `init_table()` writes these values to `init.json` and to the `init` table, and stops the run if a weight is zero. `tests/check_init.py` checks the gradients of the first step and that the origin equals the spine. The ablation "zero initialisation" restores the zeros.

@@ -75,6 +75,9 @@ def build_report(cfg: Config, data: Optional[Data], abl: List[Dict]) -> Dict:
     if desc:
         write_table(T, "data", ["Language", "Family", "Role", "Train utt.", "Train h", "Valid utt.", "Test utt."],
                     [[lang_name(l), LANGS[l].family if l in LANGS else "--", v["role"], v["train_utts"], fmt(v["train_h"]), v["valid_utts"], v["test_utts"]] for l, v in desc["languages"].items()], align="lllrrrr")
+    if get("init.json"):
+        write_table(T, "init", ["Weights", "Initialisation", "Tensors", "Values", "RMS", "All-zero tensors"],
+                    [[r["weights"], r["method"], r["tensors"], f"{r['values']:,}", f"{r['rms']:.4f}", r["zero"]] for r in get("init.json")], align="llrrrr")
     if ev:
         rows, S = [], ev["s2tt"]
         for l, r in S.items():
@@ -230,6 +233,7 @@ def main() -> Dict[str, Any]:
             fleet = out["fleet"] = Fleet(cfg, data, DATA_DIR)
             n = sum(p.numel() for k, p in fleet.params[0].items() if p.requires_grad)
             LOG.info(f"[setup] trainable {n / 1e6:.1f} M parameters in {len(fleet.main.units)} units; frozen {sum(p.numel() for p in fleet.spines[0].parameters() if not p.requires_grad) / 1e6:.0f} M")
+            save_json(fleet.main.init_table(), os.path.join(cfg.run_dir, "init.json"))   # refuses to train when a weight starts at zero
             tr = Trainer(fleet, data, cfg.run_dir)
             final = os.path.join(tr.ckpt_dir, "final.pt")
             if "train" in STAGES and not os.path.exists(final):

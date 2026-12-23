@@ -2,6 +2,18 @@
 # 08. SKY CHART: adapters that are linear in a language's coordinates
 #     dW(e) = B diag(H e) A.  The origin e = 0 is the untouched spine; e -> t e walks from the spine to the language.
 # ======================================================================================================================
+INIT_STD = 0.02                                         # BERT, GPT-2 and ViT: tokens and position embeddings ~ N(0, 0.02^2)
+
+
+def small_normal(*shape, depth: int = 0, zero: bool = False, dev=None) -> torch.Tensor:
+    """N(0, 0.02^2); layers that write into a residual stream of ``depth`` layers use 0.02 / sqrt(2 depth), as in GPT-2.
+    The model starts next to the spine because these weights are small, not because they are zero: with B = 0 the gradients of
+    A, H and E would all be zero at the first step."""
+    if zero:
+        return torch.zeros(*shape, device=dev)
+    return torch.randn(*shape, device=dev) * (INIT_STD / math.sqrt(2 * depth) if depth else INIT_STD)
+
+
 class Ctx:
     """What the adapters of one model replica need to know about the current batch."""
 
@@ -11,12 +23,13 @@ class Ctx:
 
 
 class ChartLoRA(nn.Module):
-    def __init__(self, base: nn.Linear, ctx: Ctx, unit: int, cfg: Config, dim: int):
+    def __init__(self, base: nn.Linear, ctx: Ctx, unit: int, cfg: Config, dim: int, depth: int = 1):
         super().__init__()
         self.base, self.ctx, self.unit = base, ctx, unit
         r, dev = cfg.rank, base.weight.device
-        self.A = nn.Parameter(torch.randn(r, base.in_features, device=dev) / math.sqrt(base.in_features))
-        self.B = nn.Parameter(torch.zeros(base.out_features, r, device=dev))
+        self.A = nn.Parameter(torch.empty(r, base.in_features, device=dev))
+        nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))          # the usual choice for LoRA's A and for nn.Linear
+        self.B = nn.Parameter(small_normal(base.out_features, r, depth=depth, zero=cfg.init == "zero", dev=dev))
         H = torch.zeros(r, dim, device=dev)
         if cfg.adapter == "chart":                      # axis 0 is what all languages share, the others start small
             H = torch.randn(r, dim, device=dev) * 0.3
@@ -140,7 +153,7 @@ class Pooler(nn.Module):
 
     def __init__(self, d_in: int, d: int, K: int):
         super().__init__()
-        self.q = nn.Parameter(torch.randn(K, d) * 0.02)
+        self.q = nn.Parameter(small_normal(K, d))
         self.inp = nn.Sequential(nn.LayerNorm(d_in), nn.Linear(d_in, d))
         self.att = nn.MultiheadAttention(d, max(1, d // 64), batch_first=True)
         self.n1, self.n2 = nn.LayerNorm(d), nn.LayerNorm(d)
@@ -159,10 +172,11 @@ class Pooler(nn.Module):
 class Predictor(nn.Module):
     """g(h, condition): what the meaning tokens of another view of the same sentence will be."""
 
-    def __init__(self, d: int, n_cond: int, layers: int = 2):
+    def __init__(self, d: int, n_cond: int, layers: int = 2, zero: bool = False):
         super().__init__()
         self.cond = nn.Embedding(n_cond, d)
-        self.pos = nn.Parameter(torch.zeros(1, 64, d))
+        nn.init.normal_(self.cond.weight, std=INIT_STD)
+        self.pos = nn.Parameter(small_normal(1, 64, d, zero=zero))
         self.net = nn.TransformerEncoder(nn.TransformerEncoderLayer(d, max(1, d // 64), 2 * d, 0.0, "gelu", batch_first=True, norm_first=True), layers)
         self.out = nn.Linear(d, d)
 
@@ -172,15 +186,16 @@ class Predictor(nn.Module):
 
 
 class Feedback(nn.Module):
-    """Lets the predicted meaning condition the decoder memory; the output layer starts at zero, so step 0 is the spine."""
+    """Lets the predicted meaning condition the decoder memory.  Its output is multiplied by a linear function of the position."""
 
-    def __init__(self, d_mem: int, d: int):
+    def __init__(self, d_mem: int, d: int, zero: bool = False):
         super().__init__()
         self.q, self.kv = nn.Linear(d_mem, d), nn.Linear(d, d)
         self.nq, self.nk = nn.LayerNorm(d_mem), nn.LayerNorm(d)
         self.att = nn.MultiheadAttention(d, max(1, d // 64), batch_first=True)
         self.out = nn.Linear(d, d_mem)
-        nn.init.zeros_(self.out.weight); nn.init.zeros_(self.out.bias)
+        nn.init.zeros_(self.out.bias)
+        self.out.weight.data = small_normal(d_mem, d, depth=1, zero=zero)
 
     def forward(self, mem: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
         k = self.kv(self.nk(p))
@@ -190,11 +205,11 @@ class Feedback(nn.Module):
 class ImageBridge(nn.Module):
     """64 frozen vision tokens -> 32 tokens of decoder memory."""
 
-    def __init__(self, d_img: int, d_mem: int, d: int, M: int = 32, layers: int = 3):
+    def __init__(self, d_img: int, d_mem: int, d: int, M: int = 32, layers: int = 3, zero: bool = False):
         super().__init__()
-        self.q = nn.Parameter(torch.randn(M, d) * 0.02)
+        self.q = nn.Parameter(small_normal(M, d))
         self.inp = nn.Sequential(nn.LayerNorm(d_img), nn.Linear(d_img, d))
-        self.pos = nn.Parameter(torch.zeros(1, 256, d))
+        self.pos = nn.Parameter(small_normal(1, 256, d, zero=zero))
         self.net = nn.TransformerDecoder(nn.TransformerDecoderLayer(d, max(1, d // 64), 4 * d, 0.1, "gelu", batch_first=True, norm_first=True), layers)
         self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d_mem))
         self.gain = nn.Parameter(torch.ones(d_mem))
@@ -256,14 +271,18 @@ class Polaris(nn.Module):
         else:
             E = torch.ones(len(self.langs), 1)
         self.E = nn.Parameter(E.to(device), requires_grad=cfg.adapter == "chart")
-        d, D = cfg.hub_dim, spine.dim
+        d, D, zero = cfg.hub_dim, spine.dim, cfg.init == "zero"
         self.pool = Pooler(D, d, cfg.hub_tokens)
         self.teacher = copy.deepcopy(self.pool).requires_grad_(False)
-        self.pred = Predictor(d, len(self.texts) + 1)
-        self.c_pool, self.c_pred = Pooler(D, d, cfg.hub_tokens), Predictor(d, 1)      # the compass: its own JEPA pair
-        self.feed = Feedback(D, d)
-        self.mask_tok = nn.Parameter(torch.zeros(D))
-        self.vis = ImageBridge(d_img, D, min(D, 768))
+        self.pred = Predictor(d, len(self.texts) + 1, zero=zero)
+        self.c_pool, self.c_pred = Pooler(D, d, cfg.hub_tokens), Predictor(d, 1, zero=zero)      # the compass: its own JEPA pair
+        self.feed = Feedback(D, d, zero)
+        h = torch.ones(self.dim)
+        if cfg.adapter == "chart":
+            h = torch.cat([h[:1], torch.randn(self.dim - 1, generator=g) * 0.3])
+        self.feed_H = nn.Parameter(h.to(device), requires_grad=cfg.adapter == "chart")   # the hub feedback is linear in e too: off at the origin
+        self.mask_tok = nn.Parameter(small_normal(D, zero=zero))
+        self.vis = ImageBridge(d_img, D, min(D, 768), zero=zero)
         for m in (self.pool, self.teacher, self.pred, self.feed, self.vis, self.c_pool, self.c_pred):
             m.to(device)
         self.mask_tok.data = self.mask_tok.data.to(device)
@@ -289,7 +308,7 @@ class Polaris(nn.Module):
                 u = len(self.units)
                 self.units.append((name, i))
                 for t in targets:
-                    m = self._swap(layer, t, self.ctx, u)
+                    m = self._swap(layer, t, self.ctx, u, len(layers) - first)
                     if m is not None:
                         self.lora[f"{name}.{i}.{t}"] = m
         if not cfg.adapt_text:
@@ -299,7 +318,7 @@ class Polaris(nn.Module):
         self.hub_unit = len(self.units)
         self.units.append(("hub", 0))
 
-    def _swap(self, layer: nn.Module, path: str, ctx: Optional[Ctx], unit: int) -> Optional[ChartLoRA]:
+    def _swap(self, layer: nn.Module, path: str, ctx: Optional[Ctx], unit: int, depth: int = 1) -> Optional[ChartLoRA]:
         parent, leaf = layer, path.split(".")
         for p in leaf[:-1]:
             if not hasattr(parent, p):
@@ -309,18 +328,45 @@ class Polaris(nn.Module):
             return None
         cur = getattr(parent, leaf[-1])
         base = cur.base if isinstance(cur, ChartLoRA) else cur
-        new = base if ctx is None else ChartLoRA(base, ctx, unit, self.cfg, self.dim)
+        new = base if ctx is None else ChartLoRA(base, ctx, unit, self.cfg, self.dim, depth)
         setattr(parent, leaf[-1], new)
         return new if ctx is not None else None
 
     def trainables(self) -> Dict[str, nn.Parameter]:
         """Everything that is not the frozen spine, under stable names (also what a checkpoint holds)."""
         out = {f"lora.{k}.{n}": p for k, m in self.lora.items() for n, p in (("A", m.A), ("B", m.B), ("H", m.H))}
-        out["chart.E"], out["hub.mask_tok"] = self.E, self.mask_tok
+        out["chart.E"], out["hub.mask_tok"], out["hub.feed.H"] = self.E, self.mask_tok, self.feed_H
         for n, m in (("hub.pool", self.pool), ("hub.pred", self.pred), ("hub.feed", self.feed), ("vis", self.vis), ("teacher", self.teacher),
                      ("compass.pool", self.c_pool), ("compass.pred", self.c_pred)):
             out.update({f"{n}.{k}": p for k, p in m.named_parameters()})
         return out
+
+    def init_table(self) -> List[Dict]:
+        """How every group of trainable weights starts.  Raises when a weight is all zero (biases may be, as is usual)."""
+        G = (("adapter A", r"^lora\..*\.A$", "Kaiming uniform (He et al., 2015)"), ("adapter B", r"^lora\..*\.B$", "normal, 0.02 / sqrt(2 depth) (GPT-2)"),
+             ("adapter H, feedback H", r"\.H$", "first axis 1, others N(0, 0.3^2)"), ("language positions E", r"^chart\.E$", "first axis 1, others N(0, 0.15^2)"),
+             ("hub feedback, output layer", r"^hub\.feed\.out\.weight$", "normal, 0.02 / sqrt(2) (GPT-2)"), ("mask token", r"^hub\.mask_tok$", "N(0, 0.02^2) (BERT)"),
+             ("position, query and condition embeddings", r"\.(pos|q|cond\.weight)$", "N(0, 0.02^2) (BERT, ViT)"),
+             ("attention projections", r"in_proj_weight$", "Xavier uniform (Glorot and Bengio, 2010)"), ("normalisation gains", r"^1d:", "1"),
+             ("other linear weights", r"weight$", "Kaiming uniform (He et al., 2015)"), ("biases", r"bias", "uniform (linear layers) or 0 (attention, normalisation)"))
+        rows: Dict[str, Dict] = {}
+        zero = []
+        for k, p in self.trainables().items():
+            if k.startswith("teacher."):
+                continue                                          # a copy of the hub pooler
+            one = p.dim() == 1 and k.endswith((".weight", ".gain"))   # LayerNorm
+            n, _, how = next(g for g in G if re.search(g[1], "1d:" if one else k))
+            v = p.detach().float()
+            r = rows.setdefault(n, {"weights": n, "method": how, "tensors": 0, "values": 0, "sq": 0.0, "zero": 0})
+            r["tensors"] += 1; r["values"] += v.numel(); r["sq"] += float((v ** 2).sum())
+            if not v.any():
+                r["zero"] += 1
+                if n != "biases":
+                    zero.append(k)
+        if zero and self.cfg.init != "zero":
+            raise ValueError(f"weights that start at zero: {zero[:5]}")
+        return [{"weights": r["weights"], "method": r["method"] if self.cfg.init != "zero" else "zero-init ablation", "tensors": r["tensors"], "values": r["values"],
+                 "rms": math.sqrt(r["sq"] / r["values"]), "zero": r["zero"]} for r in (rows[g[0]] for g in G if g[0] in rows)]
 
     def set_train(self, on: bool) -> None:
         for m in self.lora.values():
@@ -362,7 +408,7 @@ class Polaris(nn.Module):
         with torch.autocast(self.device.type, enabled=False):
             h = self.pool(mem, mm) if h is None else h
             c = torch.full((len(mem),), self.cond[self.hub_lang], device=self.device)
-            f = self.feed(mem, self.pred(h, c))
+            f = self.feed(mem, self.pred(h, c)) * (self.ctx.e.float() @ self.feed_H)[:, None, None]
             if self.ctx.s is not None:
                 f = f * self.ctx.s[self.hub_unit]
         return mem + f.to(mem.dtype)
