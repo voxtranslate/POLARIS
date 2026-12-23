@@ -332,7 +332,12 @@ class SynthWorld:
         self.cfg = cfg
         w = np.random.default_rng(77 if cfg.syn_world == 1234 else 10 ** 6 + cfg.syn_world)
         syl = [a + b for a in "bdfgklmnprstvz" for b in "aeiou"]
-        self.words = {l: ["".join(w.choice(syl, 2, replace=False)) + "aeiou"[k] for _ in range(self.N_CONCEPT)] for k, l in enumerate(("p0", "p1", "p2"))}
+        self.words = {}
+        for k, l in enumerate(("p0", "p1", "p2")):
+            ws: Dict[str, None] = {}                          # an ordered set: a word drawn twice is drawn again
+            while len(ws) < self.N_CONCEPT:
+                ws["".join(w.choice(syl, 2, replace=False)) + "aeiou"[k]] = None
+            self.words[l] = list(ws)
         r = np.random.default_rng(cfg.syn_world)             # the world itself never depends on the run seed
         self.phones = r.normal(size=(self.N_PHONE, self.PD))
         self.phones /= np.linalg.norm(self.phones, axis=1, keepdims=True) / 1.6

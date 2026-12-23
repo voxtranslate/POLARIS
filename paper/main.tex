@@ -32,7 +32,7 @@ origin is the untouched model. A small joint-embedding predictive pair is taught
 translation loss orders them; a new language is then located by descending this label-free energy on raw audio. The usual self-prediction error does not
 have this property. \textbf{(2)~Chart parallax.} A model reading a recording once agrees with itself even when wrong. We translate the same audio
 from several nearby positions, let every viewpoint judge every proposal, and learn how the shift of a likelihood predicts the error of a
-pseudo-label. In a controlled world where the truth is known, a language placed by the compass reaches chrF++ \num{placeCompass} without labels, against \num{placeEntropy} by entropy
+pseudo-label. In \num{worlds} controlled worlds where the truth is known, a language placed by the compass reaches chrF++ \num{placeCompass} without labels, against \num{placeEntropy} by entropy
 minimisation, \num{placeNearest} with the nearest language and \num{placeCentroid} with an average adapter. A layer ledger splits the improvement over
 layers and is verified by removing them. The study on 20 low-resource languages of FLEURS, four of them never seen before testing, runs on two T4 GPUs from one notebook cell;
 its tables are included here once that run has finished.
@@ -88,7 +88,7 @@ Let $\bar E,\bar L$ be the mean energy and mean translation loss on a set $\math
 \begin{proof}
 $a\bar L(\hat e)+b-\varepsilon\le\bar E(\hat e)\le\bar E(e^\star)\le a\bar L(e^\star)+b+\varepsilon$.
 \end{proof}
-The bound is measurable: we report $\varepsilon$, $a$, the rank correlation of $\bar E$ and $\bar L$ and the actual regret for every language, held-out ones included.
+The bound is measurable: we report $\varepsilon$, $a$, the rank correlation of $\bar E$ and $\bar L$ and the actual regret for every language, held-out ones included. In our experiments the bound is loose, about as large as the regret of a random position, because $\varepsilon$ is a worst case over all positions; the evidence is the measured rank correlation and regret, not the bound.
 
 \subsection{Chart parallax}\label{sec:parallax}
 From the position $e$ of a language we take $V-1$ further viewpoints $e_v=e+\eta(a_v-e)$ towards its nearest labelled neighbours. Every viewpoint proposes translations, and every viewpoint $v$ judges every proposal $c$ by its mean token negative log-likelihood $\ell_v(c)$. The evidence on $c$,
@@ -115,6 +115,7 @@ By construction languages vary along few directions, so this study can show that
 \section{Controlled study}
 \ptable{synth}{main}{Controlled world: speech to text on the test set.}{tab:s-main}
 \pfig{synth}{scores}{Controlled world: frozen spine and POLARIS.}{fig:s-scores}{0.75}
+\ptable{synth}{worlds}{Replication in independent worlds (new words, sounds, languages, spine and training seed). Means over the five languages without labels of each world. World~1 is shown in detail below.}{tab:s-worlds}
 \paragraph{The compass finds languages.} Table~\ref{tab:s-place} places label-free and unseen languages with the \emph{same} weights by different rules. The energy orders positions like the translation loss on languages it was never trained on (Table~\ref{tab:s-fid}, Figure~\ref{fig:s-fid}).
 \ptable{synth}{placement}{chrF++ after placing a language by each rule. ``$k$ labels'' minimises the translation loss on $k$ labelled utterances and is a reference that uses labels.}{tab:s-place}
 \ptable{synth}{fidelity}{Does the label-free energy order positions like the translation loss? Regret is in nats of the translation loss.}{tab:s-fid}

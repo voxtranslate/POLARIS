@@ -1,7 +1,7 @@
 """Rebuild the paper from run outputs.
 
     python scripts/build_paper.py --real paper_bundle.zip      # results of the Kaggle run
-    python scripts/build_paper.py --synth paper_bundle.zip     # results of the controlled study
+    python scripts/build_paper.py --synth a.zip [b.zip ...]    # controlled study: main world first, then independent worlds
     python scripts/build_paper.py                              # only recompile
 """
 import argparse
@@ -15,32 +15,70 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAPER = os.path.join(ROOT, "paper")
 
 
-def numbers(res: dict, seeds: int) -> str:
-    """In-text numbers, as macros used by \\num{...}."""
-    ev, n = res.get("eval") or {}, {"seeds": str(seeds)}
-    pl = ev.get("placement") or {}
-    for key, name in (("placeCompass", "compass"), ("placeEntropy", "entropy"), ("placeNearest", "nearest"), ("placeCentroid", "centroid")):
-        v = [r[name]["chrf"] for r in pl.values() if name in r]
-        if v:
-            n[key] = f"{sum(v) / len(v):.1f}"
-    fid = [r["rho"] for r in (ev.get("fidelity") or {}).values() if r["role"] != "labelled"]
-    if fid:
-        n["rhoMin"], n["rhoMean"] = f"{min(fid):.2f}", f"{sum(fid) / len(fid):.2f}"
+def mean(v):
+    v = list(v)
+    return sum(v) / len(v)
+
+
+RULES = (("Compass", "compass"), ("Entropy", "entropy"), ("Nearest", "nearest"), ("Centroid", "centroid"), ("Labels", "32 labels"))
+
+
+def numbers(runs: list, seeds: int) -> str:
+    """In-text numbers, as macros used by \\num{...}: means over worlds."""
+    n = {"seeds": str(seeds), "worlds": {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}.get(len(runs), str(len(runs)))}
+    evs = [r["eval"] for r in runs if r.get("eval")]
+    cells = [r for e in evs for r in e["placement"].values()]
+    for key, name in RULES:
+        n["place" + key] = f"{mean(r[name]['chrf'] for r in cells):.1f}"
+        n["wins" + key] = str(sum(r["compass"]["chrf"] > r[name]["chrf"] for r in cells))
+    n["cells"] = str(len(cells))
+    fid = [r["rho"] for e in evs for r in e["fidelity"].values() if r["role"] != "labelled"]
+    n["rhoMin"], n["rhoMean"] = f"{min(fid):.2f}", f"{mean(fid):.2f}"
+    px = [(r["parallax"]["bleu"] - r["polaris"]["bleu"], r["parallax"]["chrf"] - r["polaris"]["chrf"]) for e in evs for r in e["s2tt"].values() if "parallax" in r]
+    if px:
+        n["pxBleu"], n["pxChrf"], n["pxWins"], n["pxCells"] = f"{mean(x[0] for x in px):+.1f}", f"{mean(x[1] for x in px):+.1f}", str(sum(x[0] > 0 for x in px)), str(len(px))
     return "\\makeatletter\n" + "".join(f"\\expandafter\\def\\csname n@{k}\\endcsname{{{v}}}\n" for k, v in n.items()) + "\\makeatother\n"
 
 
-def take(bundle: str, dest: str) -> None:
+def worlds_table(runs: list, path: str) -> None:
+    f = lambda x: "--" if x is None else f"{x:.1f}"
+    rows = []
+    for i, r in enumerate(runs):
+        e = r["eval"]
+        P, S = e["placement"].values(), e["s2tt"].values()
+        D = e.get("displacement") or {}
+        far = [(x["1.00"]["first"]["chrf"], x["1.00"]["parallax"]["chrf"]) for x in D.values()]
+        nl = [x for x in S if x["role"] != "labelled"]
+        rows.append([str(i + 1), *[mean(p[k]["chrf"] for p in P) for _, k in RULES[::-1]][::-1], mean(x["polaris"]["bleu"] for x in nl), mean(x["parallax"]["bleu"] for x in nl) if all("parallax" in x for x in nl) else None,
+                     mean(x[0] for x in far) if far else None, mean(x[1] for x in far) if far else None])
+    if len(rows) > 1:
+        rows.append(["mean", *[mean(r[j] for r in rows) if all(r[j] is not None for r in rows) else None for j in range(1, len(rows[0]))]])
+    head = r"""\begin{tabular}{l rrrrr rr rr}
+\toprule
+ & \multicolumn{5}{c}{placement, chrF++} & \multicolumn{2}{c}{decoding, BLEU} & \multicolumn{2}{c}{misplaced to the centre, chrF++}\\
+\cmidrule(lr){2-6}\cmidrule(lr){7-8}\cmidrule(lr){9-10}
+World & compass & entropy & nearest & centroid & 32 labels & best beam & parallax & best beam & parallax\\
+\midrule
+"""
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(head + "".join(("\\midrule\n" if r[0] == "mean" else "") + " & ".join([r[0], *map(f, r[1:])]) + "\\\\\n" for r in rows) + "\\bottomrule\n\\end{tabular}\n")
+
+
+def take(bundles: list, dest: str) -> None:
     out = os.path.join(PAPER, dest)
-    keep = os.path.join(out, "discussion.tex")
+    keep = os.path.join(out, "discussion.tex")                      # hand-written text on these results survives an update
     text = open(keep, encoding="utf-8").read() if os.path.exists(keep) else None
     shutil.rmtree(out, ignore_errors=True)
-    with zipfile.ZipFile(bundle) as z:
+    with zipfile.ZipFile(bundles[0]) as z:
         z.extractall(out)
-    res = json.load(open(os.path.join(out, "results.json"), encoding="utf-8"))
-    seeds = len({r["seed"] for r in res.get("ablation") or []}) or 1
+    runs = []
+    for b in bundles:
+        with zipfile.ZipFile(b) as z:
+            runs.append(json.loads(z.read("results.json")))
     if dest == "synth":
         with open(os.path.join(out, "numbers.tex"), "w", encoding="utf-8") as f:
-            f.write(numbers(res, seeds))
+            f.write(numbers(runs, len({r["seed"] for r in runs[0].get("ablation") or []}) or 1))
+        worlds_table(runs, os.path.join(out, "tables", "worlds.tex"))
     if text:
         with open(keep, "w", encoding="utf-8") as f:
             f.write(text)
@@ -84,7 +122,7 @@ def literature() -> None:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--real"); ap.add_argument("--synth")
+    ap.add_argument("--real", nargs=1); ap.add_argument("--synth", nargs="+")
     a = ap.parse_args()
     for d in ("real", "synth"):
         if getattr(a, d):
