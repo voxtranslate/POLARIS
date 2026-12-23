@@ -207,7 +207,7 @@ class Parallax:
 
     def features(self, o: Dict) -> np.ndarray:
         """(n, K, f): evidence on candidate c, independent of the order of the side viewpoints."""
-        L, n = o["nll"], len(o["nll"])
+        L = o["nll"]
         words = np.array([[len(c.split()) + 1 for c in cs] for cs in o["cand"]], float)
         s = -L * words[..., None]                                 # log-likelihood of the sentence, up to tokens per word
         s = np.exp(s - s.max(1, keepdims=True))

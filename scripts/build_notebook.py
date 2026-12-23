@@ -3,8 +3,10 @@
     python scripts/build_notebook.py
 """
 import glob
+import html
 import json
 import os
+import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -13,6 +15,10 @@ def build() -> str:
     parts = [open(p, encoding="utf-8").read().strip("\n") for p in sorted(glob.glob(os.path.join(ROOT, "src", "*.py")))]
     code = "\n\n\n".join(parts) + "\n"
     compile(code, "polaris_cell", "exec")
+    # Web viewers and copy-paste can treat "<" + letter ... ">" as an HTML tag and drop it.  The cell must survive that unchanged.
+    risky = [f"line {i}: {l.strip()[:80]}" for i, l in enumerate(code.split("\n"), 1) if re.search(r"<[A-Za-z/!?]", l)]
+    if risky or html.unescape(code) != code:
+        raise ValueError(f"the code would be damaged when it is read as HTML: {risky or 'HTML entity'}. Write \\x3c in strings, or put a space after <.")
     cell = {"cell_type": "code", "execution_count": None, "id": "polaris", "metadata": {}, "outputs": [], "source": code.splitlines(keepends=True)}
     nb = {"cells": [cell], "metadata": {"accelerator": "GPU", "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                                         "language_info": {"name": "python"}, "kaggle": {"accelerator": "nvidiaTeslaT4", "isGpuEnabled": True, "isInternetEnabled": True}},

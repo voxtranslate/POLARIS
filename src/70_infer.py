@@ -79,7 +79,6 @@ def fig_curves(hist: Dict, out: str) -> str:
     tr, va = hist["train"], hist["valid"]
     fig, ax = plt.subplots(1, 4, figsize=(13, 2.9))
     B = [r for r in tr if r["stage"][0] in "BC"]
-    base = tr[0]["step"] if tr else 0
     ax[0].plot([r["step"] for r in B if "st" in r], [r["st"] for r in B if "st" in r], color=REST, label="train (smoothed CE)")
     vb = [r for r in va if "loss" in r]
     ax[0].plot([r["step"] for r in vb], [r["loss"] for r in vb], color=SLOT[0], marker="o", ms=4, label="valid (CE)")
@@ -213,7 +212,7 @@ def write_wav(path: str, x: np.ndarray, sr: int) -> None:
     x = np.clip(np.asarray(x, np.float32) / max(1e-6, float(np.abs(x).max())) * 0.9, -1, 1)
     with wave.open(path, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
-        w.writeframes((x * 32767).astype("<i2").tobytes())
+        w.writeframes((x * 32767).astype(np.int16).tobytes())
 
 
 class Inferencer:

@@ -251,7 +251,7 @@ def _cache_images(base: str, stream: Iterable[Tuple[str, bytes]], n: int, meta: 
     mm.flush()
     os.replace(base + ".tmp.npy", base + ".npy")
     save_json(items, base + ".json")
-    del tower
+    tower = None
     release_memory()
 
 
@@ -418,7 +418,7 @@ class SynthWorld:
 
 class SynthTokenizer:
     def __init__(self, langs: Sequence[str], world: SynthWorld):
-        self.words = ["<pad>", "<unk>", "<s>", "</s>"] + [f"__{l}__" for l in langs] + [w for l in ("p0", "p1", "p2") for w in world.words[l]]
+        self.words = ["\x3cpad>", "\x3cunk>", "\x3cs>", "\x3c/s>"] + [f"__{l}__" for l in langs] + [w for l in ("p0", "p1", "p2") for w in world.words[l]]
         if len(set(self.words)) < len(self.words):
             raise ValueError("two synthetic words are the same")
         self.ix = {w: i for i, w in enumerate(self.words)}
