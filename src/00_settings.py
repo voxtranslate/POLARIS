@@ -298,6 +298,24 @@ def hf_file(repo: str, name: str, repo_type: str = "dataset") -> str:
     return hf_hub_download(repo, name, repo_type=repo_type)
 
 
+def forget_failed_run() -> None:
+    """After an error, Python and IPython keep the traceback, and with it the models of the failed run in GPU memory.
+    Called first, so that the cell can simply be run again in the same session (the cached data stays on disk)."""
+    import traceback
+    globals().pop("RUN", None)
+    ip = getattr(sys.modules.get("IPython"), "get_ipython", lambda: None)()
+    held = [getattr(sys, "last_exc", None), getattr(sys, "last_value", None), getattr(getattr(ip, "last_execution_result", None), "error_in_exec", None)]
+    while held:
+        e = held.pop()
+        if e is not None:
+            traceback.clear_frames(e.__traceback__)               # drops the local variables, whoever still holds the traceback
+            held += [e.__context__, e.__cause__]
+    release_memory()
+    used = sum(torch.cuda.memory_allocated(i) for i in range(torch.cuda.device_count())) / 1e9
+    if used > 0.5:
+        print(f"[setup] an earlier run still holds {used:.1f} GB of GPU memory. If memory runs out, restart the kernel (not the session: the cached data stays).")
+
+
 def compute_dtype(device: torch.device) -> torch.dtype:
     """fp16 on T4 / V100, bf16 only where the chip has it (is_bf16_supported() is also True where it is emulated, and slow)."""
     if device.type != "cuda":

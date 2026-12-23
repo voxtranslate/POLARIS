@@ -21,6 +21,20 @@ class Ctx:
         self.e: Optional[torch.Tensor] = None          # (batch, chart_dim); None = frozen spine
         self.s: Optional[torch.Tensor] = None          # (units,) multiplies each layer's adapter output (ledger, knock-outs)
 
+    def frozen_in(self, f: Callable) -> Callable:
+        """f, always run with the position of this moment: gradient checkpointing runs a layer again during the backward pass, when
+        the training step has moved on to other positions."""
+        e, s = self.e, self.s
+
+        def g(*a):
+            now = self.e, self.s
+            self.e, self.s = e, s
+            try:
+                return f(*a)
+            finally:
+                self.e, self.s = now
+        return g
+
 
 class ChartLoRA(nn.Module):
     def __init__(self, base: nn.Linear, ctx: Ctx, unit: int, cfg: Config, dim: int, depth: int = 1):
@@ -103,7 +117,7 @@ class Spine(nn.Module):
         a = self._attn_mask(m, self.speech.feature_projection.projection.weight.dtype)
         for k, layer in enumerate(layers):
             if ckpt and torch.is_grad_enabled():
-                h = grad_checkpoint(lambda x, L=layer: L(x, attention_mask=a, conv_attention_mask=m), h, use_reentrant=False)
+                h = grad_checkpoint(self.ctx.frozen_in(lambda x, L=layer: L(x, attention_mask=a, conv_attention_mask=m)), h, use_reentrant=False)
             else:
                 h = layer(h, attention_mask=a, conv_attention_mask=m)
             h = h[0] if isinstance(h, tuple) else h
@@ -252,6 +266,7 @@ class Polaris(nn.Module):
         super().__init__()
         self.cfg, self.tok, self.device = cfg, tok, device
         self.spine, self.ctx = spine, Ctx()
+        spine.ctx = self.ctx
         self.amp_dtype = compute_dtype(device)
         self.start = min(cfg.speech_from, len(spine.speech.encoder.layers))
         self.langs = list(cfg.anchors + cfg.labelfree)                    # languages with a trainable position in the chart
@@ -375,7 +390,8 @@ class Polaris(nn.Module):
 
     @contextlib.contextmanager
     def amp(self):
-        with torch.autocast(self.device.type, dtype=self.amp_dtype if self.device.type == "cuda" else torch.bfloat16, enabled=self.device.type == "cuda"):
+        half = self.amp_dtype != torch.float32
+        with torch.autocast(self.device.type, dtype=self.amp_dtype if half else torch.bfloat16, enabled=half):
             yield
 
     def coords(self, langs: Sequence[str]) -> torch.Tensor:
@@ -663,14 +679,18 @@ def pretrain_synth_spine(cfg: Config, data: Data, tok, root: str) -> Dict:
     return st
 
 
+def pick_devices(cfg: Config) -> List[torch.device]:
+    n = torch.cuda.device_count()
+    n = min(n, cfg.n_gpu) if cfg.n_gpu else n
+    return [torch.device(f"cuda:{i}") for i in range(n)] or [torch.device("cpu")]
+
+
 class Fleet:
     """One full replica per GPU.  The spine is frozen, so replicas only exchange the small trainable part: gradients are
     summed on the first GPU, one optimiser step is taken there, and the new values are copied out."""
 
     def __init__(self, cfg: Config, data: Data, root: str):
-        n = torch.cuda.device_count()
-        n = min(n, cfg.n_gpu) if cfg.n_gpu else n
-        self.devices = [torch.device(f"cuda:{i}") for i in range(n)] or [torch.device("cpu")]
+        self.devices = pick_devices(cfg)
         self.data = data
         self.tok = RealTokenizer(cfg.spine) if cfg.world == "real" else SynthTokenizer(list(cfg.low) + ["p0", "p1", "p2"], data.world)
         state = pretrain_synth_spine(cfg, data, self.tok, root) if cfg.world != "real" else None
@@ -716,7 +736,8 @@ class Fleet:
 
         def work(i: int) -> None:
             try:
-                torch.cuda.set_device(self.devices[i])
+                if self.devices[i].type == "cuda":
+                    torch.cuda.set_device(self.devices[i])
                 out[i] = fn(self.models[i], i)
             except BaseException as e:
                 err.append(e)

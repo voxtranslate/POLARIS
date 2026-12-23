@@ -208,6 +208,7 @@ def claim_run(cfg: Config) -> None:
 
 
 def main() -> Dict[str, Any]:
+    forget_failed_run()
     cfg = make_config()
     os.makedirs(cfg.run_dir, exist_ok=True)
     claim_run(cfg)

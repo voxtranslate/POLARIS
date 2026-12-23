@@ -57,7 +57,8 @@ class Trainer:
                        group(lambda k: k.startswith("compass."), cfg.lr_compass, cfg.weight_decay)]
         self.opt = torch.optim.AdamW([g for g in self.groups if g["params"]], betas=(0.9, 0.98), eps=1e-6)
         self.fp16 = compute_dtype(dev) == torch.float16
-        self.scaler = torch.amp.GradScaler("cuda", init_scale=2.0 ** 13, growth_interval=500, enabled=self.fp16)
+        self.scaler = torch.amp.GradScaler(dev.type, init_scale=2.0 ** 13, growth_interval=500, enabled=self.fp16)
+        self.scaler.scale(torch.zeros(1, device=dev))              # creates the scale on the GPU; the losses are multiplied by hand in _step
         self.ema = {k: P[k].detach().clone() for k in P}
         self.hist: Dict[str, List[Dict]] = {"train": [], "valid": [], "gates": []}
         self.step, self.stage, self.k, self.best = 0, "", 0, {}
