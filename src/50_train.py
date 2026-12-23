@@ -53,7 +53,8 @@ class Trainer:
             return {"params": [P[k] for k in self.train_keys if f(k)], "lr": lr, "base": lr, "weight_decay": wd}
         is_chart = lambda k: k == "chart.E" or k.endswith(".H")
         self.groups = [group(lambda k: k.startswith("lora.") and not is_chart(k), cfg.lr, cfg.weight_decay), group(is_chart, cfg.lr_chart, 0.0),
-                       group(lambda k: not k.startswith("lora.") and not is_chart(k), cfg.lr_hub, cfg.weight_decay)]
+                       group(lambda k: not k.startswith(("lora.", "compass.")) and not is_chart(k), cfg.lr_hub, cfg.weight_decay),
+                       group(lambda k: k.startswith("compass."), cfg.lr_compass, cfg.weight_decay)]
         self.opt = torch.optim.AdamW([g for g in self.groups if g["params"]], betas=(0.9, 0.98), eps=1e-6)
         self.fp16 = compute_dtype(dev) == torch.float16
         self.scaler = torch.amp.GradScaler("cuda", init_scale=2.0 ** 13, growth_interval=500, enabled=self.fp16)
@@ -124,7 +125,7 @@ class Trainer:
     # ---- one optimisation step over all GPUs
     def _step(self, batches: List[Dict], which: str, frac: float, warm: float) -> Dict[str, float]:
         for g in self.opt.param_groups:
-            g["lr"] = g["base"] * warm * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * min(1.0, frac))))
+            g["lr"] = g["base"] * (self.cfg.c_lr if self.stage.startswith("C") else 1.0) * warm * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * min(1.0, frac))))
         scale = self.scaler.get_scale() if self.fp16 else 1.0
 
         def work(M: Polaris, i: int) -> Dict[str, float]:
@@ -250,9 +251,9 @@ class Trainer:
     def fit(self, vision: bool = True, start_from: str = "") -> None:
         cfg, data, M = self.cfg, self.data, self.fleet.main
         gold = SpeechSampler(data.train, cfg, "gold")
-        if not self.resume() and start_from:                      # ablations of stage C only: share stages A and B
+        if not self.resume() and start_from:                      # ablations of stage C only: share stages A, B and K
             self.load_weights(start_from)
-            self.done = ["A", "B"]
+            self.done = ["A", "B", "B-loaded"] + (["K"] if cfg.k_steps else [])
         gb = lambda tag, aug: lambda s, g: make_batch(M, data, gold(s + 7 * stable_hash(tag) % 10 ** 6, g, self.share), s, f"{tag}{g}", aug)
 
         # A. the hub learns to read the frozen spine
@@ -277,6 +278,8 @@ class Trainer:
             self.opt.state.clear()
             self.done.append("B-loaded")
             self.save_step()
+        # K. the compass, on frozen weights
+        self.stage_k("K", cfg.k_steps)
         # C. label-free rounds
         n_c = cfg.c_rounds if cfg.labelfree and cfg.adapter != "none" else 0
         for r in range(n_c):
@@ -305,9 +308,11 @@ class Trainer:
                 return make_batch(M, data, rs, s, f"{tag}{g}", True)
 
             self.run_stage(name, cfg.c_steps, "bridge", mixed, lambda k, tag=name: self.validate(tag))
+            self.set_weights(self.ema)
             self.opt.state.clear()
+            self.stage_k(f"K{r + 1}", cfg.k_steps // 2, fresh=False)      # the adapters moved a little: so does the compass
         if n_c and "C-guard" not in self.done:                    # self-training must not cost the labelled languages anything
-            v = self.hist["valid"][-1]
+            v = [x for x in self.hist["valid"] if "chrf" in x][-1]
             ok = v["chrf"] >= self.best.get("chrf", 0) - 1.0
             if not self.quiet:
                 self.exit_gate("C: labelled languages keep their quality", ok, f"valid chrF++ {v['chrf']:.1f} vs {self.best.get('chrf', 0):.1f} after B")
@@ -338,6 +343,29 @@ class Trainer:
                         m.trainables()[k].requires_grad_(True)
         self.set_weights(self.ema)
         self.save_weights("final.pt", self.ema)
+
+    def stage_k(self, name: str, steps: int, fresh: bool = True) -> None:
+        cfg, data, M = self.cfg, self.data, self.fleet.main
+        if name in self.done:
+            return
+        steps = steps if cfg.adapter == "chart" and cfg.w_jepa else 0
+        if fresh and self.stage != name:
+            for m in self.fleet.models:
+                m.reset_compass()
+            for k, v in self.fleet.params[0].items():
+                if k.startswith("compass."):
+                    self.ema[k].copy_(v.detach())
+        if steps:
+            gold = SpeechSampler(data.train, cfg, "gold" + name)
+            self.run_stage(name, steps, "compass", lambda s, g: make_batch(M, data, gold(s, g, 0.7 * self.share), s, f"{name}{g}", False))
+            tail = [h for h in self.hist["train"] if h["stage"] == name][-8:]
+            acc = float(np.mean([h["order_acc"] for h in tail]))
+            if not self.quiet:
+                self.exit_gate(f"{name}: the energy orders chart positions like the translation loss", acc > 0.65, f"{100 * acc:.0f}% of pairs, 50% by chance")
+            self.opt.state.clear()
+        else:
+            self.done.append(name)
+        self.save_weights("stage_k.pt", self.ema)
 
     def validate_images(self, first: int) -> None:
         M, st = self.fleet.main, self.data.images("train")

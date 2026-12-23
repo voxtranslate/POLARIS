@@ -1,27 +1,29 @@
 # ======================================================================================================================
 # 20. ABLATIONS: every variant, the full model included, is trained from scratch on the same short schedule and scored on the
-#     same test sample.  Gate variants change stage C only, so they start from the full variant's stage B weights.
+#     same test sample.  Variants that only change stage C (placement, gate) start from the full variant's weights after stage K, so nothing
+#     else differs.
 # ======================================================================================================================
-_NOJEPA = dict(w_jepa=0.0, w_self=0.0, w_sig=0.0, w_compass=0.0, hub_feedback=False, gate="confidence", locate="centroid", a_steps=0)
+_NOJEPA = dict(w_jepa=0.0, w_self=0.0, w_sig=0.0, k_steps=0, hub_feedback=False, gate="confidence", locate="centroid", a_steps=0)
 ABLATIONS: List[Tuple[str, Dict[str, Any], str]] = [
     # name, changed settings, what the comparison isolates
     ("full", {}, "POLARIS on the short schedule"),
-    ("no compass loss", dict(w_compass=0.0), "innovation 1: is the energy usable as a compass without being taught to order adapters?"),
-    ("energy replaced by entropy", dict(w_compass=0.0, locate="entropy"), "innovation 1: placement by decoder entropy (EMEA-style) instead of the energy"),
-    ("no placement (centroid)", dict(w_compass=0.0, locate="centroid"), "innovation 1: unseen languages get the average adapter"),
+    ("raw JEPA energy", dict(k_steps=0), "innovation 1: is self-prediction error a compass without being taught to order adapters?"),
+    ("energy replaced by entropy", dict(locate="entropy"), "innovation 1: placement by decoder entropy (EMEA-style) instead of the energy"),
+    ("no placement (centroid)", dict(locate="centroid"), "innovation 1: unseen languages get the average adapter"),
     ("gate: confidence", dict(gate="confidence"), "innovation 2: standard confidence gate, same number of admitted labels"),
-    ("gate: agreement", dict(gate="agreement"), "innovation 2: agreement of the views, errors assumed independent and equal"),
+    ("gate: agreement", dict(gate="agreement"), "innovation 2: self-consistency of the hypotheses of all viewpoints"),
     ("gate: four gates", dict(gate="fourgate"), "innovation 2: confidence + entropy + round trip + length (the original blueprint)"),
     ("gate: none", dict(gate="none"), "innovation 2: every pseudo-label is used"),
+    ("gate: one viewpoint", dict(gate_views=1), "innovation 2: the same risk model without moving the viewpoint"),
     ("no label-free rounds", dict(c_rounds=0), "value of stage C"),
-    ("shared LoRA", dict(adapter="shared", w_compass=0.0, locate="centroid"), "chart: one adapter for all languages (ordinary fine-tuning)"),
-    ("one LoRA per language", dict(adapter="separate", w_compass=0.0, locate="entropy"), "chart: separate adapters, mixed by entropy for new languages (EMEA)"),
+    ("shared LoRA", dict(adapter="shared", locate="centroid"), "chart: one adapter for all languages (ordinary fine-tuning)"),
+    ("one LoRA per language", dict(adapter="separate", locate="entropy"), "chart: separate adapters, mixed by entropy for new languages (EMEA)"),
     ("no JEPA hub", _NOJEPA, "hub: no latent prediction, no feedback, confidence gate"),
     ("no hub feedback", dict(hub_feedback=False), "hub: the predicted meaning does not condition the decoder memory"),
     ("no SIGReg", dict(w_sig=0.0), "hub: no collapse protection besides the averaged teacher"),
     ("no text and ASR tasks", dict(w_asr=0.0, w_mt=0.0), "auxiliary supervised tasks"),
 ]
-STAGE_C_ONLY = ("gate", "locate", "c_rounds", "pseudo_share", "c_steps")
+STAGE_C_ONLY = ("gate", "gate_views", "locate", "k_steps", "c_rounds", "pseudo_share", "c_steps")
 
 
 def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
@@ -35,14 +37,14 @@ def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
             rows.append(load_json(res))
             continue
         need_time(1200 if data.real else 0, f"ablation {name}")
-        c = cfg.replace(a_steps=cfg.abl_a, b_steps=cfg.abl_b, c_steps=cfg.abl_c, c_rounds=1, v_steps=0, eval_every=max(1, cfg.abl_b // 2), save_every=max(cfg.save_every // 2, 1),
+        c = cfg.replace(a_steps=cfg.abl_a, b_steps=cfg.abl_b, k_steps=cfg.abl_k, c_steps=cfg.abl_c, c_rounds=1, v_steps=0, eval_every=max(1, cfg.abl_b // 2), save_every=max(cfg.save_every // 2, 1),
                         seed=cfg.seed + 100 + seed).replace(**change)
         t0 = time.time()
         fleet.build(c)
-        full_b = os.path.join(root, f"full_s{seed}", "checkpoints", "best_b.pt")
-        share = name != "full" and set(change) <= set(STAGE_C_ONLY) and os.path.exists(full_b)
+        full_k = os.path.join(root, f"full_s{seed}", "checkpoints", "stage_k.pt")
+        share = name != "full" and set(change) <= set(STAGE_C_ONLY) and os.path.exists(full_k)
         tr = Trainer(fleet, data, d, quiet=True)
-        tr.fit(vision=False, start_from=full_b if share else "")
+        tr.fit(vision=False, start_from=full_k if share else "")
         ev = Evaluator(fleet, data, d, cap=cfg.abl_eval_cap)
         co, sc = ev.coords(), {}
         for l in c.low:
@@ -52,7 +54,7 @@ def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
         roles = defaultdict(list)
         for l in c.low:
             roles[role_of(c, l)].append(l)
-        fid = ev.fidelity() if name in ("full", "no compass loss") else {}
+        fid = ev.fidelity() if name in ("full", "raw JEPA energy") else {}
         pl = sorted(glob.glob(os.path.join(d, "pseudo_*.json")))
         gate = load_json(pl[0])["report"]["languages"] if pl else {}
         r = {"variant": name, "seed": seed, "why": why, "change": change, "minutes": (time.time() - t0) / 60, "languages": sc,
@@ -61,11 +63,11 @@ def run_ablations(fleet: Fleet, data: Data, cfg: Config) -> List[Dict]:
              "pseudo_error": float(np.mean([v["error_admitted"] for v in gate.values() if v["error_admitted"] is not None])) if gate else None}
         save_json(r, res)
         rows.append(r)
-        for f in glob.glob(os.path.join(d, "checkpoints", "*.pt")):         # only the full variant's stage B weights are needed again
-            if not (name == "full" and f.endswith("best_b.pt")):
+        for f in glob.glob(os.path.join(d, "checkpoints", "*.pt")):         # only the full variant's stage K weights are needed again
+            if not (name == "full" and f.endswith("stage_k.pt")):
                 os.remove(f)
         LOG.info(f"[ablation] {name} (seed {seed}, {r['minutes']:.1f} min): " + " | ".join(f"{ro} chrF++ {v['chrf']:.1f} BLEU {v['bleu']:.1f}" for ro, v in r["roles"].items()))
-    for f in glob.glob(os.path.join(root, "full_s*", "checkpoints", "best_b.pt")):
+    for f in glob.glob(os.path.join(root, "full_s*", "checkpoints", "stage_k.pt")):
         s = re.search(r"full_s(\d+)", f).group(1)
         if all(os.path.exists(os.path.join(root, re.sub(r"\W+", "_", a[0]).strip("_") + f"_s{s}", "result.json")) for sd, a in todo if str(sd) == s):
             os.remove(f)

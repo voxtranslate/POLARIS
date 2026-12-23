@@ -259,10 +259,11 @@ class Polaris(nn.Module):
         self.pool = Pooler(D, d, cfg.hub_tokens)
         self.teacher = copy.deepcopy(self.pool).requires_grad_(False)
         self.pred = Predictor(d, len(self.texts) + 1)
+        self.c_pool, self.c_pred = Pooler(D, d, cfg.hub_tokens), Predictor(d, 1)      # the compass: its own JEPA pair
         self.feed = Feedback(D, d)
         self.mask_tok = nn.Parameter(torch.zeros(D))
         self.vis = ImageBridge(d_img, D, min(D, 768))
-        for m in (self.pool, self.teacher, self.pred, self.feed, self.vis):
+        for m in (self.pool, self.teacher, self.pred, self.feed, self.vis, self.c_pool, self.c_pred):
             m.to(device)
         self.mask_tok.data = self.mask_tok.data.to(device)
         self.eval()
@@ -315,7 +316,8 @@ class Polaris(nn.Module):
         """Everything that is not the frozen spine, under stable names (also what a checkpoint holds)."""
         out = {f"lora.{k}.{n}": p for k, m in self.lora.items() for n, p in (("A", m.A), ("B", m.B), ("H", m.H))}
         out["chart.E"], out["hub.mask_tok"] = self.E, self.mask_tok
-        for n, m in (("hub.pool", self.pool), ("hub.pred", self.pred), ("hub.feed", self.feed), ("vis", self.vis), ("teacher", self.teacher)):
+        for n, m in (("hub.pool", self.pool), ("hub.pred", self.pred), ("hub.feed", self.feed), ("vis", self.vis), ("teacher", self.teacher),
+                     ("compass.pool", self.c_pool), ("compass.pred", self.c_pred)):
             out.update({f"{n}.{k}": p for k, p in m.named_parameters()})
         return out
 
@@ -420,10 +422,18 @@ class Polaris(nn.Module):
 
     # ---- energy: how badly the masked utterance predicts the meaning of the whole one
     def energy(self, mem: torch.Tensor, mm: torch.Tensor, mem_masked: torch.Tensor) -> torch.Tensor:
+        """The compass E(e; x).  Label-free at its input; what it is trained for is in loss_compass."""
         with torch.autocast(self.device.type, enabled=False):
-            tgt = self.pool(mem, mm).detach()
-            p = self.pred(self.pool(mem_masked, mm), torch.zeros(len(mem), dtype=torch.long, device=self.device))
-            return code_dist(p, tgt)
+            z = torch.zeros(len(mem), dtype=torch.long, device=self.device)
+            return code_dist(self.c_pred(self.c_pool(mem_masked, mm), z), self.c_pool(mem, mm))
+
+    @torch.no_grad()
+    def reset_compass(self) -> None:
+        """Start from the hub: this is the plain JEPA energy, before it has been taught anything about adapters."""
+        self.c_pool.load_state_dict(self.pool.state_dict())
+        sd = self.pred.state_dict()
+        sd["cond.weight"] = sd["cond.weight"][:1]
+        self.c_pred.load_state_dict(sd)
 
     # ------------------------------------------------------------------------------------------------ training losses
     def loss_hub(self, b: Dict) -> Tuple[torch.Tensor, Dict]:
@@ -436,7 +446,7 @@ class Polaris(nn.Module):
         h = self.pool(mem, mm)
         l_x = code_dist(self.predict(h, b["tl"]), self.hub_of_text(b["ty"], b["tl"])).mean()
         l_t, h_t = self._text_jepa(b)
-        l_s = self.energy(mem, mm, memm).mean()
+        l_s = code_dist(self.pred(self.pool(memm, mm), torch.zeros(len(h), dtype=torch.long, device=self.device)), h.detach()).mean()
         l_g = sigreg(torch.cat([h, h_t]))
         loss = c.w_jepa * (l_x + l_t) + c.w_self * l_s + c.w_sig * l_g
         return loss, {"jepa": l_x, "jepa_txt": l_t, "self": l_s, "sig": l_g}
@@ -447,7 +457,7 @@ class Polaris(nn.Module):
         return code_dist(self.predict(h, b["ul"]), self.hub_of_text(b["uy"], b["ul"])).mean(), h
 
     def loss_bridge(self, b: Dict) -> Tuple[torch.Tensor, Dict]:
-        """Stages B and C: translation through the frozen decoder + JEPA terms + the compass."""
+        """Stages B and C: translation through the frozen decoder + JEPA terms."""
         c, logs = self.cfg, {}
         e = self.coords(b["lang"])
         w = b["w"]
@@ -479,47 +489,43 @@ class Polaris(nn.Module):
             if c.w_sig:
                 l_g = sigreg(torch.cat([h, h_t]))
                 loss, logs["sig"] = loss + c.w_sig * l_g, l_g
-        if c.w_self and b["step"] % c.self_every == 0:
-            with self.amp():
-                memm, _ = self.hear_up(self.latent_mask(h0, b["m"], b["gen"]), b["m"], e, c.grad_ckpt)
-            l_s = self.energy(mem, mm, memm).mean()
-            loss, logs["self"] = loss + c.w_self * c.self_every * l_s, l_s
-        if c.w_compass and c.adapter == "chart" and b["step"] % c.compass_every == 1 % c.compass_every and b["gold"]:
-            l_c, acc = self.compass(h0, b, e.detach())
-            loss = loss + c.w_compass * l_c
-            logs["compass"], logs["compass_acc"] = l_c, acc
         logs["loss"] = loss
         return loss, logs
 
-    def compass(self, h0: torch.Tensor, b: Dict, e: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Teach the label-free energy to order chart positions the way the translation loss orders them.
-
-        Two positions per utterance: its own language and a displaced one (towards another language, a random direction, or
-        the origin).  Both the loss and the encoder states are computed without gradient; only the hub (pooler, predictor)
-        learns, so the adapters cannot cheat by moving the loss."""
-        ix = torch.tensor(b["gold"][: max(2, len(b["gold"]) // 2)], device=self.device)
-        rng, B = b["rng"], len(ix)
+    def random_position(self, rng: np.random.Generator) -> torch.Tensor:
+        """Chart positions a search may visit: between and beyond languages, mixtures, towards the origin, and off the map."""
         A = self.E[: len(self.cfg.anchors)].detach()
-        e0 = e[ix]
-        other = A[torch.tensor(rng.integers(0, len(A), B), device=self.device)]
-        u = torch.tensor(rng.uniform(0.4, 1.4, (B, 1)), dtype=torch.float32, device=self.device)
-        rand = e0 + A.std(0, unbiased=False) * 1.5 * torch.tensor(rng.normal(size=tuple(e0.shape)), dtype=torch.float32, device=self.device)
-        kind = torch.tensor(rng.uniform(size=(B, 1)), device=self.device)
-        e1 = torch.where(kind < 0.55, e0 + u * (other - e0), torch.where(kind < 0.85, rand, e0 * (1 - 0.8 * u.clamp_max(1))))
-        ty, tl, m = [b["ty"][i] for i in ix.tolist()], [b["tl"][i] for i in ix.tolist()], b["m"][ix]
-        hm = self.latent_mask(h0[ix], m, b["gen"])
+        a, b, k = A[int(rng.integers(len(A)))], A[int(rng.integers(len(A)))], int(rng.integers(4))
+        if k == 0:
+            return a + float(rng.uniform(0.3, 1.3)) * (b - a)
+        if k == 1:
+            return torch.tensor(rng.dirichlet(np.ones(len(A)) * 0.5), dtype=A.dtype, device=A.device) @ A
+        if k == 2:
+            return a * float(rng.uniform(0, 1))
+        return a + torch.tensor(rng.normal(size=A.shape[1]), dtype=A.dtype, device=A.device) * A.std(0, unbiased=False) * float(rng.uniform(0.3, 1.5))
+
+    def loss_compass(self, b: Dict) -> Tuple[torch.Tensor, Dict]:
+        """Stage K: teach the label-free energy to order chart positions the way the translation loss orders them.
+
+        Every utterance is encoded at two positions; labels say which one translates better, and the energy must be lower
+        there.  Everything but the compass pair is frozen and runs without gradient, so nothing can be gained by moving the
+        translation loss.  (The raw self-prediction energy does not have this property: see the ablation.)"""
+        B, rng = len(b["lang"]), b["rng"]
+        e0 = torch.stack([self.random_position(rng) if rng.uniform() < 0.7 else self.E[self.lix[l]].detach() for l in b["lang"]])
+        e1 = torch.stack([self.random_position(rng) for _ in range(B)])
         views, L = [], []
         with torch.no_grad(), self.amp():
-            for ee in (e0, e1):
-                mem, mm = self.hear_up(h0[ix], m, ee)
-                memm, _ = self.hear_up(hm, m, ee)
-                L.append(self.nll(self.with_hub(mem, mm), mm, ty, tl))
+            h0 = self.hear_low(b["x"], b["m"])
+            hm = self.latent_mask(h0, b["m"], b["gen"])
+            for e in (e0, e1):
+                mem, mm = self.hear_up(h0, b["m"], e)
+                memm, _ = self.hear_up(hm, b["m"], e)
+                L.append(self.nll(self.with_hub(mem, mm), mm, b["ty"], b["tl"]).float())
                 views.append((mem, mm, memm))
-        dE = self.energy(*views[1]) - self.energy(*views[0])
-        dL = (L[1] - L[0]).float()
-        wt = dL.abs() / dL.abs().mean().clamp_min(1e-6)
-        loss = (wt.clamp_max(3.0) * F.softplus(-torch.sign(dL) * dE / 0.05)).mean() * 0.05 * 2
-        return loss, ((dE * dL) > 0).float().mean()
+        dE, dL = self.energy(*views[1]) - self.energy(*views[0]), L[1] - L[0]
+        wt = (dL.abs() / dL.abs().mean().clamp_min(1e-6)).clamp_max(3.0)
+        loss = (wt * F.softplus(-torch.sign(dL) * dE / 0.05)).mean()
+        return loss, {"loss": loss, "order_acc": ((dE * dL) > 0).float().mean(), "order_corr": torch.corrcoef(torch.stack([dE.detach(), dL]))[0, 1].nan_to_num()}
 
     def loss_vision(self, b: Dict) -> Tuple[torch.Tensor, Dict]:
         """Stage V: the image bridge learns to write memory the frozen decoder can read, near the hub code of the caption."""

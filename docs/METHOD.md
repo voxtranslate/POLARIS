@@ -1,0 +1,41 @@
+# How POLARIS works
+
+```
+speech -- frozen conformer (+ chart adapters) --+                         +--> text in ~96 languages --> speech (MMS-TTS)
+text   -- frozen text encoder (+ adapters) -----+--> decoder memory ------+
+image  -- frozen SigLIP 2 + small bridge -------+        |                +--> image (optional)
+                                                 JEPA hub (K tokens)
+```
+
+**Why not DeepSeek/Qwen as the spine, as the first blueprint proposed?** Models that fit on two T4s are weak in Yoruba, Shona or Luo, and a
+speech path would have to be learned from about 10 h per language. SeamlessM4T v2 large already hears or writes most of the labelled languages,
+fits in half precision, and lets all three modalities meet in the decoder memory. The blueprint's five phases and exit gates are kept.
+
+## Stages
+
+| Stage | Trains | Data | Exit gate (`history.json`) |
+|---|---|---|---|
+| A hub warm-up | pooler, predictor | labelled speech + parallel text | effective rank of the hub |
+| B bridge | chart adapters, positions, hub | labelled speech | best valid chrF++ on labelled languages is kept |
+| K compass | compass pair only, all else frozen | pairs of chart positions on labelled speech | pairs ordered correctly |
+| C1, C2 label-free rounds | as B, lower learning rate | half gold, half admitted pseudo-labels | labelled languages lose < 1 chrF++ (else B is restored) |
+| V photos | image bridge only | COCO | CIDEr on held-out photos |
+
+## The chart
+`dW_l(e) = B_l diag(H_l e) A_l`, `e` in R^16. `e = 0` gives the frozen spine exactly, so high-resource languages are served without any change.
+
+## The compass
+`E(e; x)` = cosine error when the masked utterance predicts the code of the whole utterance, both encoded with the adapter at `e`. For pairs `e0, e1` drawn in
+the chart, labels give `dL`; the compass pair is trained with `softplus(-sign(dL) dE / tau)`, weighted by `|dL|`. For a new language: coarse
+look at the centre and the anchors, then gradient descent on the mean energy over `e`, with a weak Gaussian prior.
+If `|E - (aL + b)| <= eps` on the searched set (`a > 0`), the position found loses at most `2 eps / a` against the best one.
+
+## The parallax gate
+Views: hub codes of the translations into each pivot, plus the code predicted from speech. Errors: `cov(vec R) = C (x) S`, estimated on calibration sentences by
+flip-flop. `mu = w'X`, `w = C^-1 1 / (1'C^-1 1)`; misfit `T = tr(S^-1 R' C^-1 R) / ((M-1) q)`. The English n-best entry closest to `mu` is chosen; `T`, likelihood, entropy
+and energy feed a risk model; the threshold must hold for the worst labelled language when that language is left out of the risk model.
+
+## Data rules
+* Official FLEURS splits, sentence-disjoint across languages (checked at every start). 6 % of training *sentences* are kept for calibration.
+* Label-free languages: transcripts and translations are never read by training or by any decision. They are read afterwards to measure the gate.
+* Unseen languages: nothing is downloaded but the test split. A third of its sentences (audio only) places the language and is then excluded from its score.

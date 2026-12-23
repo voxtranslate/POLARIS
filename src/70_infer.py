@@ -91,8 +91,8 @@ def fig_curves(hist: Dict, out: str) -> str:
         r = [x for x in tr if k in x and x["stage"] != "V"]
         ax[2].plot([x["step"] for x in r], [x[k] for x in r], color=SLOT[i], label=n)
     ax[2].set_title("JEPA terms (1 - cos)"); ax[2].legend(fontsize=7)
-    r = [x for x in tr if "compass_acc" in x]
-    ax[3].plot([x["step"] for x in r], [100 * x["compass_acc"] for x in r], color=SLOT[0])
+    r = [x for x in tr if "order_acc" in x]
+    ax[3].plot([x["step"] for x in r], [100 * x["order_acc"] for x in r], color=SLOT[0], marker="o", ms=3)
     ax[3].axhline(50, color=REST, ls="--", lw=1.2)
     ax[3].set_title("Compass: pairs ordered correctly (%)")
     for a in ax:
@@ -161,7 +161,7 @@ def fig_gate(reports: List[Dict], out: str) -> None:
     ax[0].set_xlabel("pseudo-labels admitted (%)"); ax[0].set_ylabel("mean error (1 - chrF++)"); ax[0].legend(fontsize=7)
     ax[0].set_title("Risk against coverage, label-free languages")
     heat(ax[1], np.array(rep["corr"]), rep["views"], rep["views"], cmap=DIV, vmin=-1, vmax=1, note="{:.2f}", xrot=0, fs=8)
-    ax[1].set_title("Error correlation of the views")
+    ax[1].set_title("Error correlation of the viewpoints")
     L = rep["languages"]
     x = np.arange(len(L))
     ax[2].bar(x - 0.2, [v["error_all"] for v in L.values()], 0.36, color=REST, label="all pseudo-labels")

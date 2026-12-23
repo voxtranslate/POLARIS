@@ -43,11 +43,12 @@ def build_report(cfg: Config, data: Optional[Data], abl: List[Dict]) -> Dict:
         for l, r in S.items():
             t, c = r["test"], r.get("cascade", {})
             rows.append([lang_name(l), r["role"], fmt(r["spine"]["bleu"]), fmt(c.get("bleu")), fmt(r["polaris"]["bleu"]), f"{t['d_bleu']:+.1f} [{t['bleu_lo']:+.1f}, {t['bleu_hi']:+.1f}]",
-                         fmt(r["spine"]["chrf"]), fmt(r["polaris"]["chrf"]), fmt(r["polaris"]["chrf_chance"])])
+                         fmt(r["spine"]["chrf"]), fmt(r["polaris"]["chrf"]), fmt(r.get("parallax", {}).get("chrf")), fmt(r["polaris"]["chrf_chance"])])
         for ro, v in ev["mean"].items():
-            rows.append([f"mean, {ro}", "", fmt(v["spine"]["bleu"]), "--", fmt(v["polaris"]["bleu"]), f"{v['polaris']['bleu'] - v['spine']['bleu']:+.1f}", fmt(v["spine"]["chrf"]), fmt(v["polaris"]["chrf"]), "--"])
-        write_table(T, "main", ["Language", "Role", "Spine BLEU", "Cascade BLEU", "POLARIS BLEU", "Diff. BLEU [95%]", "Spine chrF++", "POLARIS chrF++", "Chance"], rows,
-                    lambda i, j: j == 7 and rows[i][7] != "--" and float(rows[i][7]) > float(rows[i][6]), "llrrrrrrr")
+            rows.append([f"mean, {ro}", "", fmt(v["spine"]["bleu"]), "--", fmt(v["polaris"]["bleu"]), f"{v['polaris']['bleu'] - v['spine']['bleu']:+.1f}", fmt(v["spine"]["chrf"]), fmt(v["polaris"]["chrf"]),
+                         fmt(float(np.mean([r["parallax"]["chrf"] for r in S.values() if r["role"] == ro and "parallax" in r]))) if ro != "labelled" and any("parallax" in r for r in S.values()) else "--", "--"])
+        write_table(T, "main", ["Language", "Role", "Spine BLEU", "Cascade BLEU", "POLARIS BLEU", "Diff. BLEU [95%]", "Spine chrF++", "POLARIS chrF++", "+ parallax decoding", "Chance"], rows,
+                    lambda i, j: j == 7 and float(rows[i][7]) > float(rows[i][6]), "llrrrrrrrr")
         if ev.get("placement"):
             P = ev["placement"]
             names = list(dict.fromkeys(n for r in P.values() for n in r))
@@ -126,7 +127,7 @@ def build_report(cfg: Config, data: Optional[Data], abl: List[Dict]) -> Dict:
 # ======================================================================================================================
 # 23. ORCHESTRATOR
 # ======================================================================================================================
-_FREE = {"n_gpu", "eval_bs", "keep_last", "save_every", "tts", "t2i", "grad_ckpt", "beams", "ledger_utts", "ledger_path", "abl_a", "abl_b", "abl_c", "abl_eval_cap", "fewshot"}
+_FREE = {"n_gpu", "eval_bs", "keep_last", "save_every", "tts", "t2i", "grad_ckpt", "beams", "ledger_utts", "ledger_path", "abl_a", "abl_b", "abl_k", "abl_c", "abl_eval_cap", "fewshot"}
 
 
 def claim_run(cfg: Config) -> None:

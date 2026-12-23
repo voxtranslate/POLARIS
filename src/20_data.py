@@ -386,7 +386,7 @@ class SynthWorld:
 
     def build(self, root: str) -> None:
         cfg = self.cfg
-        d = os.path.join(root, f"synth_{cfg.syn_sentences}_{len(cfg.anchors)}_{cfg.syn_far:g}")
+        d = os.path.join(root, f"synth_{cfg.syn_sentences}_{len(cfg.anchors)}_{cfg.syn_far:g}_{cfg.syn_noise:g}")
         self.dir = d
         if os.path.exists(os.path.join(d, "done.json")):
             return
@@ -398,7 +398,7 @@ class SynthWorld:
                 ids = [i for i in range(n) if split[i] == sp]
                 if l in cfg.anchors and sp == "train":
                     ids = sorted(rng.choice(ids, max(4, len(ids) // 2), replace=False).tolist())   # labels are scarce
-                f = [self.speech(self.z[l], self.sents[i], rng) for i in ids]
+                f = [self.speech(self.z[l], self.sents[i], rng, cfg.syn_noise) for i in ids]
                 FeatStore.write(os.path.join(d, l, sp), f, [{"sid": str(i), "file": f"{l}_{i}", "text": self.text("p0", self.sents[i]), "sec": len(x) / 50} for i, x in zip(ids, f)])
         for l in ("p0", "p1", "p2"):
             save_json({sp: {str(i): self.text(l, self.sents[i]) for i in range(n) if split[i] == sp} for sp in ("train", "dev", "test")}, os.path.join(d, l, "text.json"))

@@ -26,8 +26,8 @@ def batch_energy(M: Polaris, c: Dict, e: torch.Tensor, mask_seed: int, grad: boo
     gen = torch.Generator().manual_seed(1000 * c["k"] + mask_seed)
     ee = e[None].expand(len(c["m"]), -1)
     with torch.set_grad_enabled(grad), M.amp():
-        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad)
-        memm, _ = M.hear_up(M.latent_mask(c["h0"], c["m"], gen), c["m"], ee, ckpt=grad)
+        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad and M.device.type == "cuda")
+        memm, _ = M.hear_up(M.latent_mask(c["h0"], c["m"], gen), c["m"], ee, ckpt=grad and M.device.type == "cuda")
     with torch.set_grad_enabled(grad):
         return M.energy(mem, mm, memm)
 
@@ -37,7 +37,7 @@ def batch_loss(M: Polaris, data: Data, c: Dict, e: torch.Tensor, grad: bool, tex
     ee = e[None].expand(len(c["m"]), -1)
     texts = texts or [data.ref[M.hub_lang][r["sid"]] for r in c["recs"]]
     with torch.set_grad_enabled(grad), M.amp():
-        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad)
+        mem, mm = M.hear_up(c["h0"], c["m"], ee, ckpt=grad and M.device.type == "cuda")
         out = M.nll(M.with_hub(mem, mm), mm, texts, [M.hub_lang] * len(texts), want_entropy=entropy)
     return out[1] if entropy else out
 
@@ -125,104 +125,25 @@ def locate(M: Polaris, data: Data, recs: Sequence[Dict], method: str, seed: int 
 
 
 # ======================================================================================================================
-# 14. PARALLAX GATE: triangulating the meaning of an unlabelled utterance from correlated views
-#     View m gives X_m = mu + b_m + eps_m.  The errors of the views are NOT independent (they come from one model reading one
-#     audio), so their covariance across views C and across hub directions S is estimated on held-out gold data:
-#     cov(vec eps) = C (x) S.  Then  mu_hat = sum_m w_m (X_m - b_m),  w = C^-1 1 / (1' C^-1 1),  and the misfit
-#     T = tr(S^-1 R' C^-1 R) / ((M - 1) q)  says how well one single meaning explains all views.
+# 14. PARALLAX GATE: does a translation stand still when the viewpoint moves?
+#     One model reading one recording agrees with itself even when it is wrong, so its confidence is weak evidence.  The chart
+#     offers something better: other VIEWPOINTS.  The same audio is encoded at the language's position e and at positions moved
+#     towards its nearest labelled neighbours, e_v = e + eta (a_v - e).  Every viewpoint proposes translations, and every
+#     viewpoint judges all proposals:  l_v(c) = mean token negative log-likelihood of candidate c seen from e_v.
+#     A right translation keeps its likelihood when the viewpoint moves; an artefact of one position does not.  The witnesses
+#     l_0 .. l_V are strongly correlated, so they are fused by a regression whitened by their joint covariance (ridge), fitted
+#     on held-out gold sentences.  Its output, the expected error of c, both picks the translation and gates it.
 # ======================================================================================================================
-def _inv_shrunk(S: np.ndarray, a: float) -> np.ndarray:
-    return np.linalg.inv((1 - a) * S + a * np.trace(S) / len(S) * np.eye(len(S)))
+EVIDENCE = ("own", "side mean", "side min", "side max", "shift", "posterior")
 
 
-class Parallax:
-    def __init__(self, cfg: Config):
-        self.cfg = cfg
-        self.views = list(cfg.pivots) + ["speech"]
-
-    # ---- geometry
-    def fit_geometry(self, V: np.ndarray, G: np.ndarray, basis: np.ndarray) -> None:
-        """V (n, M, d) hub codes of the views, G (n, d) of the gold translation, basis (N, d) codes of training sentences."""
-        q = min(self.cfg.gate_dim, basis.shape[1], len(basis) - 1)
-        self.mu0 = basis.mean(0)
-        _, s, Vt = np.linalg.svd(basis - self.mu0, full_matrices=False)
-        self.P = Vt[:q].T / (s[:q] / math.sqrt(len(basis)) + 1e-6)      # whitened principal directions of meaning
-        X, g = self.project(V), self.project(G)
-        eps = X - g[:, None]
-        self.b = eps.mean(0)
-        eps = eps - self.b
-        n, M, q = eps.shape
-        C, S = np.eye(M), np.eye(q)
-        for _ in range(20):                                             # flip-flop estimate of the Kronecker covariance
-            Si = _inv_shrunk(S, 0.1)
-            C = np.einsum("nma,ab,nkb->mk", eps, Si, eps) / (n * q)
-            Ci = _inv_shrunk(C, 0.05)
-            S = np.einsum("nma,mk,nkb->ab", eps, Ci, eps) / (n * M)
-            S = S * q / np.trace(S)                                     # the scale lives in C
-        self.C, self.S = C, S
-        self.Ci, self.Si = _inv_shrunk(C, 0.05), _inv_shrunk(S, 0.1)
-        w = self.Ci.sum(1)
-        self.w = w / w.sum()
-
-    def project(self, Z: np.ndarray) -> np.ndarray:
-        return (Z - self.mu0) @ self.P
-
-    def triangulate(self, V: np.ndarray, independent: bool = False) -> Tuple[np.ndarray, np.ndarray]:
-        X = self.project(V) - self.b
-        M, q = X.shape[1:]
-        Ci = np.diag(1.0 / np.diag(self.C)) if independent else self.Ci
-        w = Ci.sum(1) / Ci.sum()
-        mu = np.einsum("m,nmq->nq", w, X)
-        R = X - mu[:, None]
-        T = np.einsum("nma,mk,nkb,ab->n", R, Ci, R, self.Si) / ((M - 1) * q)
-        return mu, T
-
-    def cand_dist(self, C: np.ndarray, mu: np.ndarray) -> np.ndarray:
-        """Distance of every candidate translation (n, k, d) to the triangulated meaning."""
-        D = self.project(C) - mu[:, None]
-        return np.einsum("nka,ab,nkb->nk", D, self.Si, D) / D.shape[-1]
-
-    # ---- risk
-    def features(self, r: Dict[str, np.ndarray]) -> np.ndarray:
-        cols = [np.log(r["T"] + 1e-3), r["nll"], r["ent"], r["energy"], np.log(r["dist"] + 1e-3), r["len"]]
-        return np.stack([c.astype(float) for c in cols], 1)
-
-    @staticmethod
-    def _ridge(X: np.ndarray, y: np.ndarray, lam: float = 3.0):
-        m, s = X.mean(0), X.std(0) + 1e-6
-        Z = np.c_[(X - m) / s, np.ones(len(X))]
-        A = Z.T @ Z + lam * np.diag([1.0] * X.shape[1] + [0.0])
-        w = np.linalg.solve(A, Z.T @ y)
-        return lambda Q: np.c_[(Q - m) / s, np.ones(len(Q))] @ w
-
-    def fit_risk(self, r: Dict[str, np.ndarray], err: np.ndarray, langs: np.ndarray) -> Dict:
-        """Risk = expected error (1 - chrF/100) of the chosen translation.  The threshold is set on predictions for languages
-        LEFT OUT of the risk model, and must hold for the worst of them: the unlabelled languages are new to the gate too."""
-        from sklearn.isotonic import IsotonicRegression
-        X, uniq = self.features(r), sorted(set(langs))
-        lolo = np.zeros(len(err))
-        for l in uniq:
-            tr = langs != l if len(uniq) > 1 else np.ones(len(err), bool)
-            lolo[langs == l] = self._ridge(X[tr], err[tr])(X[langs == l])
-        self.raw = self._ridge(X, err)
-        self.iso = IsotonicRegression(out_of_bounds="clip").fit(lolo, err)
-        alpha, best = self.cfg.gate_risk, -np.inf
-        for t in np.unique(np.quantile(lolo, np.linspace(0.02, 1, 50))):
-            worst = 0.0
-            for l in uniq:
-                e = err[(langs == l) & (lolo <= t)]
-                if len(e) >= 3:
-                    worst = max(worst, (e.sum() + 1.0) / (len(e) + 1))    # +1: finite-sample correction of conformal risk control
-            if worst <= alpha:
-                best = t
-        self.threshold = float(best)
-        _, _, a = risk_coverage(-lolo, err)
-        return {"threshold": self.threshold, "aurc_left_out": a, "spearman_left_out": spearman(lolo, err), "n": len(err),
-                "mean_error": float(err.mean()), "covered": float((lolo <= best).mean())}
-
-    def risk(self, r: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray]:
-        raw = self.raw(self.features(r))
-        return raw, self.iso.predict(raw)
+def viewpoints(M: Polaris, e: torch.Tensor, exclude: str = "") -> List[torch.Tensor]:
+    """e and its neighbours.  ``exclude``: a labelled language used for calibration must not look from its own position."""
+    A = M.E[: len(M.cfg.anchors)].detach().float()
+    d = ((A - e) ** 2).sum(1)
+    ban = M.cfg.anchors.index(exclude) if exclude else -1
+    near = [i for i in d.argsort().tolist() if i != ban and float(d[i]) > 1e-6][: M.cfg.gate_views - 1]
+    return [e] + [e + M.cfg.gate_eta * (A[i] - e) for i in near]
 
 
 def flat(h: torch.Tensor) -> np.ndarray:
@@ -230,132 +151,176 @@ def flat(h: torch.Tensor) -> np.ndarray:
 
 
 @torch.no_grad()
-def observe(M: Polaris, data: Data, recs: List[Dict], e: torch.Tensor) -> Dict[str, Any]:
-    """Everything the gates look at for one batch of utterances: a translation per pivot, n-best English, hub codes, scores."""
-    cfg = M.cfg
+def observe(M: Polaris, data: Data, recs: List[Dict], e: torch.Tensor, exclude: str = "", target: str = "") -> Dict[str, Any]:
+    """Proposals of every viewpoint for a batch of utterances, and the likelihood of every proposal from every viewpoint."""
+    cfg, tl = M.cfg, target or M.hub_lang
     M.set_train(False)
     x, m = data.feats(recs)
-    x, m, B = x.to(M.device), m.to(M.device), len(recs)
-    ee = e.to(M.device)[None].expand(B, -1)
+    x, m, B, k = x.to(M.device), m.to(M.device), len(recs), cfg.gate_beams
+    P = viewpoints(M, e.to(M.device).float(), exclude)
     with M.amp():
         h0 = M.hear_low(x, m)
-        mem, mm = M.hear_up(h0, m, ee)
-        memm, _ = M.hear_up(M.latent_mask(h0, m, torch.Generator().manual_seed(1)), m, ee)
-    E = M.energy(mem, mm, memm)
-    h = M.pool(mem, mm)
-    full = M.with_hub(mem, mm, h)
-    k = cfg.gate_beams
-    nb = M.write(full, mm, M.hub_lang, beams=k, n_best=k)
-    texts = {M.hub_lang: nb[::k]}
-    for p in cfg.pivots:
-        if p != M.hub_lang:
-            texts[p] = M.write(full, mm, p)
-    M.ctx.e = ee.repeat_interleave(k, 0)
-    with M.amp():
-        nl, ent = M.nll(full.repeat_interleave(k, 0), mm.repeat_interleave(k, 0), [t or "." for t in nb], [M.hub_lang] * (B * k), want_entropy=True)
-    hub = lambda ts, l: M.predict(M.hub_of_text([t or "." for t in ts], [l] * len(ts)), [M.hub_lang] * len(ts)) if l != M.hub_lang else M.hub_of_text([t or "." for t in ts], [l] * len(ts))
-    views = [flat(hub(texts[p], p)) for p in cfg.pivots] + [flat(M.predict(h, [M.hub_lang] * B))]
-    cand = flat(hub(nb, M.hub_lang))
-    return {"texts": texts, "nbest": [nb[i * k:(i + 1) * k] for i in range(B)], "views": np.stack(views, 1), "cand": cand.reshape(B, k, -1),
-            "nll": nl.cpu().numpy().reshape(B, k), "ent": ent.cpu().numpy().reshape(B, k), "energy": E.cpu().numpy(), "recs": recs}
+    mems, props = [], []
+    for v, p in enumerate(P):
+        with M.amp():
+            mem, mm = M.hear_up(h0, m, p[None].expand(B, -1))
+            if v == 0:
+                h = M.pool(mem, mm)
+            mems.append(M.with_hub(mem, mm))
+        n = k if v == 0 else 1
+        w = M.write(mems[v], mm, tl, beams=n, n_best=n)
+        props.append([w[i * n:(i + 1) * n] for i in range(B)])
+    cand = [[t or "." for q in props for t in q[i]] for i in range(B)]
+    K, tx = len(cand[0]), [t for c in cand for t in c]
+    nll = []
+    for v, p in enumerate(P):
+        M.ctx.e = p[None].expand(B * K, -1)
+        with M.amp():
+            r = M.nll(mems[v].repeat_interleave(K, 0), mm.repeat_interleave(K, 0), tx, [tl] * (B * K), want_entropy=v == 0)
+        if v == 0:
+            r, ent = r
+        nll.append(r.cpu().numpy().reshape(B, K))
+    out = {"cand": cand, "nll": np.stack(nll, -1), "ent": ent.cpu().numpy().reshape(B, K)[:, 0], "recs": recs}
+    if tl == M.hub_lang:                                          # round trip through the hub, used by the blueprint's gate only
+        out["trip"] = (flat(M.predict(h, [tl] * B)) * flat(M.hub_of_text([c[0] for c in cand], [tl] * B))).sum(1)
+    return out
 
 
-def observe_all(fleet: Fleet, data: Data, jobs: List[Tuple[List[Dict], torch.Tensor]], desc: str) -> Dict[str, Any]:
+def observe_all(fleet: Fleet, data: Data, jobs: List[Tuple[List[Dict], torch.Tensor, str]], desc: str) -> Dict[str, Any]:
     items = []
-    for recs, e in jobs:
+    for recs, e, ex in jobs:
         rs = sorted(recs, key=lambda r: r["n"])
-        items += [(rs[i:i + fleet.cfg.eval_bs], e) for i in range(0, len(rs), fleet.cfg.eval_bs)]
-    out = fleet.map(items, lambda M, it: observe(M, data, it[0], it[1]), desc)
-    cat = {k: np.concatenate([o[k] for o in out]) for k in ("views", "cand", "nll", "ent", "energy")}
-    cat["recs"] = [r for o in out for r in o["recs"]]
-    cat["nbest"] = [n for o in out for n in o["nbest"]]
-    cat["texts"] = {p: [t for o in out for t in o["texts"][p]] for p in fleet.cfg.pivots}
-    return cat
+        size = max(4, fleet.cfg.eval_bs // 2) if fleet.cfg.world == "real" else fleet.cfg.eval_bs
+        items += [(rs[i:i + size], e, ex) for i in range(0, len(rs), size)]
+    out = fleet.map(items, lambda M, it: observe(M, data, *it), desc)
+    cat = {k: np.concatenate([o[k] for o in out]) for k in ("nll", "ent", "trip")}
+    return {**cat, "recs": [r for o in out for r in o["recs"]], "cand": [c for o in out for c in o["cand"]]}
 
 
-def _choose(P: Parallax, o: Dict, lam: float) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
-    mu, T = P.triangulate(o["views"])
-    d = P.cand_dist(o["cand"], mu)
-    pick = (lam * o["nll"] + d).argmin(1)
-    r = np.arange(len(pick))
-    ntok = np.array([len(o["nbest"][i][j].split()) for i, j in enumerate(pick)], float)
-    dur = np.array([x["n"] for x in o["recs"]], float)
-    return pick, {"T": T, "nll": o["nll"][r, pick], "ent": o["ent"][r, pick], "energy": o["energy"], "dist": d[r, pick], "len": np.abs(np.log((ntok + 1) / (dur / 20 + 1)))}
+class Parallax:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+
+    def features(self, o: Dict) -> np.ndarray:
+        """(n, K, f): evidence on candidate c, independent of the order of the side viewpoints."""
+        L, n = o["nll"], len(o["nll"])
+        words = np.array([[len(c.split()) + 1 for c in cs] for cs in o["cand"]], float)
+        s = -L * words[..., None]                                 # log-likelihood of the sentence, up to tokens per word
+        s = np.exp(s - s.max(1, keepdims=True))
+        post = (s / s.sum(1, keepdims=True)).mean(-1)             # which candidate wins, averaged over viewpoints
+        side = L[..., 1:] if L.shape[-1] > 1 else L
+        return np.stack([L[..., 0], side.mean(-1), side.min(-1), side.max(-1), L.std(-1), np.log(post + 1e-3)], -1)
+
+    @staticmethod
+    def _ridge(X: np.ndarray, y: np.ndarray, lam: float):
+        m, s = X.mean(0), X.std(0) + 1e-6
+        Z = np.clip((X - m) / s, -4, 4)
+        w = np.linalg.solve(Z.T @ Z / len(Z) + lam * np.eye(Z.shape[1]), Z.T @ (y - y.mean()) / len(Z))
+        f = lambda Q: np.clip((Q - m) / s, -4, 4) @ w + y.mean()
+        f.w = w
+        return f
+
+    def fit(self, o: Dict, E: np.ndarray, langs: np.ndarray) -> Dict:
+        """E (n, K): error (1 - chrF/100) of every candidate.  The strength of the ridge and the threshold are set on predictions
+        for languages LEFT OUT of the fit, and the threshold must hold for the worst of them: the unlabelled languages are new
+        to the gate too."""
+        from sklearn.isotonic import IsotonicRegression
+        X, uniq = self.features(o), sorted(set(langs))
+        n, k, nf = X.shape
+        best = (np.inf, 1.0, None)
+        for lam in (0.03, 0.1, 0.3, 1.0):
+            p = np.zeros((n, k))
+            for l in uniq:
+                te = langs == l
+                tr = ~te if len(uniq) > 1 else te
+                p[te] = self._ridge(X[tr].reshape(-1, nf), E[tr].reshape(-1), lam)(X[te].reshape(-1, nf)).reshape(-1, k)
+            a = risk_coverage(-p.min(1), E[np.arange(n), p.argmin(1)])[2]
+            if a < best[0] or best[2] is None:
+                best = (a, lam, p)
+        aurc, self.lam, p = best
+        lolo, err = p.min(1), E[np.arange(n), p.argmin(1)]
+        self.raw = self._ridge(X.reshape(-1, nf), E.reshape(-1), self.lam)
+        self.iso = IsotonicRegression(out_of_bounds="clip").fit(lolo, err)
+        alpha, thr = self.cfg.gate_risk, -np.inf
+        for t in np.unique(np.quantile(lolo, np.linspace(0.02, 1, 50))):
+            worst = 0.0
+            for l in uniq:
+                e = err[(langs == l) & (lolo <= t)]
+                if len(e) >= 3:
+                    worst = max(worst, (e.sum() + 1.0) / (len(e) + 1))    # +1: finite-sample correction of conformal risk control
+            if worst <= alpha:
+                thr = t
+        self.threshold = float(thr)
+        L = o["nll"][:, 0]                                        # how correlated are the errors of the witnesses?
+        R = L - L.mean(0)
+        R = R - np.outer(E[:, 0] - E[:, 0].mean(), (E[:, 0] - E[:, 0].mean()) @ R / max(1e-9, ((E[:, 0] - E[:, 0].mean()) ** 2).sum()))
+        return {"threshold": self.threshold, "ridge": self.lam, "weights": dict(zip(EVIDENCE, self.raw.w.tolist())), "aurc_left_out": aurc,
+                "aurc_confidence": risk_coverage(-o["nll"][:, 0, 0], E[:, 0])[2], "spearman_left_out": spearman(lolo, err), "n": n,
+                "error_first_beam": float(E[:, 0].mean()), "error_chosen": float(err.mean()), "error_oracle": float(E.min(1).mean()), "covered": float((lolo <= thr).mean()),
+                "views": ["own"] + [f"side {i}" for i in range(1, o["nll"].shape[-1])], "corr": np.corrcoef(R.T).tolist() if R.shape[1] > 1 else [[1.0]]}
+
+    def judge(self, o: Dict) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Chosen candidate, its raw risk (for ranking) and its calibrated risk (an expected error)."""
+        X = self.features(o)
+        p = self.raw(X.reshape(-1, X.shape[-1])).reshape(X.shape[:2])
+        return p.argmin(1), p.min(1), self.iso.predict(p.min(1))
 
 
 def _rank01(x: np.ndarray) -> np.ndarray:
     return np.argsort(np.argsort(x)) / max(1, len(x) - 1)
 
 
-def gate_scores(P: Parallax, o: Dict, f: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-    """Every gate as a score (higher = admit first), on the same candidates."""
-    V = o["views"] / np.linalg.norm(o["views"], axis=-1, keepdims=True)
-    G = np.einsum("nma,nka->nmk", V, V)
-    M = G.shape[1]
-    agree = (G.sum((1, 2)) - M) / (M * (M - 1))
-    cyc = (o["cand"][:, 0] * o["views"][:, -1]).sum(-1)                  # round trip: text of the best beam against the speech
-    conf, ent = -o["nll"][:, 0], -o["ent"][:, 0]
-    _, T_ind = P.triangulate(o["views"], independent=True)
-    raw, _ = P.risk(f)
-    return {"parallax": -raw, "misfit only": -f["T"], "misfit, independent errors": -T_ind, "confidence": conf, "agreement": agree,
-            "four gates": np.minimum(np.minimum(_rank01(conf), _rank01(ent)), _rank01(cyc))}
+def gate_scores(o: Dict, raw: np.ndarray, k: int) -> Dict[str, np.ndarray]:
+    """Every gate as a score (higher = admit first).  All but the parallax gate judge the best beam at the language's position."""
+    conf = -o["nll"][:, 0, 0]
+    agree = np.array([np.mean([sent_chrf(c[0], u) for u in c[k:]]) if len(c) > k else 0.0 for c in o["cand"]])
+    return {"parallax": -raw, "confidence": conf, "four gates": np.minimum(np.minimum(_rank01(conf), _rank01(-o["ent"])), _rank01(o["trip"])), "agreement": agree}
 
 
-def calibrate_gate(fleet: Fleet, data: Data, coords: Dict[str, torch.Tensor], cap: int = 60) -> Tuple[Parallax, float, Dict]:
-    """Fit the gate on calibration SENTENCES (never trained on), each labelled language at the position the compass finds for it."""
-    M, cfg = fleet.main, fleet.cfg
-    jobs = []
-    for l in cfg.anchors:
-        rs = [r for r in data.calib if r["lang"] == l][:cap]
-        if rs:
-            jobs.append((rs, coords[l]))
-    o = observe_all(fleet, data, jobs, "gate: calibration views")
-    gold = [data.ref[M.hub_lang][r["sid"]] for r in o["recs"]]
-    ids = sorted({r["sid"] for r in data.train})[:1500]
-    enc = lambda ts: np.concatenate(fleet.map([ts[i:i + 64] for i in range(0, len(ts), 64)], lambda m, t: flat(m.hub_of_text(t, [m.hub_lang] * len(t)))))
+def calibrate_gate(fleet: Fleet, data: Data, coords: Dict[str, torch.Tensor], cap: int = 60) -> Tuple[Parallax, Dict]:
+    """Fit the gate on calibration SENTENCES (never trained on).  Each labelled language stands where the compass puts it when it
+    is treated as new, and does not look from its own trained position."""
+    cfg, hub = fleet.cfg, fleet.main.hub_lang
+    jobs = [([r for r in data.calib if r["lang"] == l][:cap], coords[l], l) for l in cfg.anchors]
+    o = observe_all(fleet, data, [j for j in jobs if j[0]], "gate: calibration")
+    gold = [data.ref[hub][r["sid"]] for r in o["recs"]]
+    E = np.array([[1 - sent_chrf(c, g) / 100 for c in cs] for cs, g in zip(o["cand"], gold)])
     P = Parallax(cfg)
-    P.fit_geometry(o["views"], enc(gold), enc([data.ref[M.hub_lang][s] for s in ids]))
-    langs = np.array([r["lang"] for r in o["recs"]])
-    E = np.array([[1 - sent_chrf(c, g) / 100 for c in cs] for cs, g in zip(o["nbest"], gold)])
-    best = (np.inf, 1.0)
-    for lam in (0.0, 0.1, 0.3, 1.0, 3.0, 10.0, 100.0):
-        pick, _ = _choose(P, o, lam)
-        best = min(best, (E[np.arange(len(pick)), pick].mean(), lam))
-    lam = best[1]
-    pick, f = _choose(P, o, lam)
-    err = E[np.arange(len(pick)), pick]
-    rep = P.fit_risk(f, err, langs)
-    rep.update(lam=lam, error_first_beam=float(E[:, 0].mean()), error_chosen=float(err.mean()), error_oracle=float(E.min(1).mean()),
-               C=P.C.tolist(), w=P.w.tolist(), views=P.views,
-               corr=(P.C / np.sqrt(np.outer(np.diag(P.C), np.diag(P.C)))).tolist())
-    return P, lam, rep
+    return P, P.fit(o, E, np.array([r["lang"] for r in o["recs"]]))
+
+
+def parallax_translate(fleet: Fleet, data: Data, P: Parallax, recs: List[Dict], e: torch.Tensor, desc: str = "") -> List[str]:
+    """The gate as a decoder: translate from every viewpoint, return the proposal with the lowest expected error."""
+    o = observe_all(fleet, data, [(recs, e, "")], desc)
+    pick, _, _ = P.judge(o)
+    by = {(r["lang"], r["split"], r["i"]): o["cand"][i][j] for i, (r, j) in enumerate(zip(o["recs"], pick))}
+    return [by[r["lang"], r["split"], r["i"]] for r in recs]
 
 
 def pseudo_label(fleet: Fleet, data: Data, coords: Dict[str, torch.Tensor], gate: str) -> Tuple[List[Dict], Dict]:
     """One label-free round: translate the raw audio, gate, and return training records with weights."""
     M, cfg = fleet.main, fleet.cfg
-    P, lam, rep = calibrate_gate(fleet, data, coords)
+    P, rep = calibrate_gate(fleet, data, coords)
     recs: List[Dict] = []
     rep["languages"], rep["curves"] = {}, {}
-    pool_s, pool_e = defaultdict(list), []
+    pool_s, pool_e = defaultdict(list), defaultdict(list)
     for l in cfg.labelfree:
         if not data.unlab[l]:
             continue
-        o = observe_all(fleet, data, [(data.unlab[l], coords[l])], f"gate: views {l}")
-        pick, f = _choose(P, o, lam)
-        S = gate_scores(P, o, f)
-        raw, risk = P.risk(f)
+        o = observe_all(fleet, data, [(data.unlab[l], coords[l], "")], f"gate: viewpoints {l}")
+        pick, raw, risk = P.judge(o)
+        S = gate_scores(o, raw, cfg.gate_beams)
         n = len(pick)
         floor = max(1, int(cfg.gate_min_share * n))
         order = np.argsort(raw)
         k = int((raw <= P.threshold).sum())
         k = max(floor, k)
         if gate == "parallax":
-            adm, w, text = order[:k], 1 - risk, [o["nbest"][i][j] for i, j in enumerate(pick)]
+            adm, w, text = order[:k], 1 - risk, [o["cand"][i][j] for i, j in enumerate(pick)]
         else:                                                      # baselines admit the same NUMBER of labels, so only the choice differs
             name = {"confidence": "confidence", "agreement": "agreement", "fourgate": "four gates"}.get(gate)
             adm = np.argsort(-S[name])[:k] if name else np.arange(n)
-            w, text = np.ones(n), [c[0] for c in o["nbest"]]
+            w, text = np.ones(n), [c[0] for c in o["cand"]]
         adm = [int(i) for i in adm if text[i].strip()]
         wm = float(np.mean([w[i] for i in adm])) if adm else 1.0
         mt = {t: [] for t in cfg.train_targets if t != M.hub_lang}
@@ -370,18 +335,19 @@ def pseudo_label(fleet: Fleet, data: Data, coords: Dict[str, torch.Tensor], gate
         have = [i for i in range(n) if o["recs"][i]["sid"] in data.ref[M.hub_lang]]
         gold = {i: data.ref[M.hub_lang][o["recs"][i]["sid"]] for i in have}
         err = np.array([1 - sent_chrf(text[i], gold[i]) / 100 for i in have])
+        first = np.array([1 - sent_chrf(o["cand"][i][0], gold[i]) / 100 for i in have])
         for s, v in S.items():
             pool_s[s] += list(_rank01(v)[have])
-        pool_e += list(err)
+            pool_e[s] += list(err if s == "parallax" else first)      # every gate is judged on the translation it would admit
         A = set(adm)
-        rep["languages"][l] = {"utterances": n, "admitted": len(adm), "error_all": float(err.mean()), "predicted_risk": float(np.mean(risk[adm])) if adm else None,
+        rep["languages"][l] = {"utterances": n, "admitted": len(adm), "error_all": float(first.mean()), "error_chosen": float(err.mean()), "predicted_risk": float(np.mean(risk[adm])) if adm else None,
                                "error_admitted": float(np.mean([e for e, i in zip(err, have) if i in A])) if A & set(have) else None,
-                               "aurc": {s: risk_coverage(v[have], err)[2] for s, v in S.items()}, "aurc_oracle": risk_coverage(-err, err)[2],
+                               "aurc": {s: risk_coverage(v[have], err if s == "parallax" else first)[2] for s, v in S.items()}, "aurc_oracle": risk_coverage(-err, err)[2],
                                "example": {"hypothesis": text[adm[0]] if adm else "", "reference": gold.get(adm[0], "") if adm else ""}}
-        LOG.info(f"[gate] {l}: {len(adm)}/{n} admitted | error admitted {fmt(rep['languages'][l]['error_admitted'], 3)} vs all {err.mean():.3f} (analysis only) | "
+        LOG.info(f"[gate] {l}: {len(adm)}/{n} admitted | error admitted {fmt(rep['languages'][l]['error_admitted'], 3)} vs all {first.mean():.3f} (analysis only) | "
                  + "AURC " + " ".join(f"{s} {a:.3f}" for s, a in rep["languages"][l]["aurc"].items()))
     for s, v in pool_s.items():
-        cov, rk, a = risk_coverage(v, pool_e)
+        cov, rk, a = risk_coverage(v, pool_e[s])
         ix = np.linspace(0, len(cov) - 1, min(60, len(cov))).astype(int)
         rep["curves"][s] = {"coverage": cov[ix].tolist(), "risk": rk[ix].tolist(), "aurc": a}
     return recs, rep

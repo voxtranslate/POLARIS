@@ -57,6 +57,16 @@ class Evaluator:
     def test_recs(self, l: str, cap: int) -> List[Dict]:
         return self.take(self.support_split(l)[1] if l in self.cfg.dark else self.data.test[l], cap)
 
+    def reranker(self) -> Parallax:
+        """The parallax gate, calibrated on the final weights, as a test-time decoder for languages without labels."""
+        if getattr(self, "_px", None) is None:
+            tr = {l: self.M.E[self.M.lix[l]].detach() for l in self.cfg.anchors}
+            jobs = [(a, [r for r in self.data.train if r["lang"] == a]) for a in self.cfg.anchors]
+            fx = self.fleet.map(jobs, lambda M, j: locate(M, self.data, j[1], self.cfg.locate, self.cfg.seed + 9, exclude=j[0]), "compass rehearsals")
+            self._px, rep = calibrate_gate(self.fleet, self.data, {j[0]: r["e"].to(tr[j[0]]) for j, r in zip(jobs, fx)})
+            save_json(rep, os.path.join(self.dir, "reranker.json"))
+        return self._px
+
     # ---- one table cell
     def score(self, h: List[str], ref: List[str], tl: str) -> Dict[str, float]:
         return {"bleu": bleu(h, ref, tl), "chrf": chrf(h, ref), "chrf_chance": chance_level(chrf, h, ref), "n": len(h)}
@@ -70,6 +80,8 @@ class Evaluator:
                 ref = [self.data.ref[self.hub][r["sid"]] for r in rs]
                 H = {"spine": translate(self.fleet, self.data, rs, self.hub, None, self.cfg.beams, f"spine {l}"),
                      "polaris": translate(self.fleet, self.data, rs, self.hub, co, self.cfg.beams, f"POLARIS {l}")}
+                if self.cfg.adapter == "chart" and l not in self.cfg.anchors:
+                    H["parallax"] = parallax_translate(self.fleet, self.data, self.reranker(), rs, co[l], f"parallax {l}")
                 if self.data.real and LANGS[l].spine_speech and LANGS[l].spine_text:
                     asr = translate(self.fleet, self.data, rs, l, None, 1, f"spine ASR {l}")
                     H["cascade"] = translate_text(self.fleet, asr, l, self.hub, None, self.cfg.beams, f"spine MT {l}")
@@ -80,7 +92,8 @@ class Evaluator:
             out[l] = cached(os.path.join(self.dir, f"s2tt_{l}.json"), run)
             r = out[l]
             LOG.info(f"[eval] {l:>4} ({r['role']}) speech->{self.hub}: spine BLEU {r['spine']['bleu']:.1f} chrF++ {r['spine']['chrf']:.1f} | POLARIS BLEU {r['polaris']['bleu']:.1f} "
-                     f"chrF++ {r['polaris']['chrf']:.1f} (chance {r['polaris']['chrf_chance']:.1f}) | dBLEU {r['test']['d_bleu']:+.1f} [{r['test']['bleu_lo']:+.1f}, {r['test']['bleu_hi']:+.1f}]")
+                     f"chrF++ {r['polaris']['chrf']:.1f} (chance {r['polaris']['chrf_chance']:.1f}) | dBLEU {r['test']['d_bleu']:+.1f} [{r['test']['bleu_lo']:+.1f}, {r['test']['bleu_hi']:+.1f}]"
+                     + (f" | with parallax decoding {r['parallax']['bleu']:.1f} / {r['parallax']['chrf']:.1f}" if "parallax" in r else ""))
         return out
 
     def directions(self) -> Dict:

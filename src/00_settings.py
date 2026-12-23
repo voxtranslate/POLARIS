@@ -10,14 +10,14 @@
 #
 #  What is new here (docs/LITERATURE.md says what is not):
 #   1. SKY CHART + COMPASS   Every language is a point e in a 16-d chart; its adapter is linear in e and the frozen spine
-#                            is the origin (e = 0), so high-resource languages cannot be forgotten.  During training the
-#                            label-free JEPA energy is taught to ORDER adapters the way the translation loss orders them
-#                            (compass loss).  A language nobody labelled is then located by minimising that energy over
-#                            16 numbers on raw audio.
-#   2. PARALLAX GATE         The model's translations of one utterance into several pivot languages are correlated
-#                            measurements of one meaning.  Their error correlation is estimated on held-out gold data, the
-#                            meaning is triangulated by generalised least squares in the hub, and the misfit of the
-#                            triangulation decides which pseudo-labels are admitted, at a calibrated risk.
+#                            is the origin (e = 0), so high-resource languages cannot be forgotten.  A small JEPA pair
+#                            (the compass) is then taught to ORDER chart positions the way the translation loss orders
+#                            them, without ever seeing a label at its input.  A language nobody labelled is located by
+#                            minimising that energy over 16 numbers on raw audio.
+#   2. CHART PARALLAX        A model that reads one recording once agrees with itself even when it is wrong.  Here the same
+#                            audio is translated from several viewpoints, i.e. nearby positions of the chart, and every
+#                            viewpoint judges all proposals.  How the likelihood of a translation shifts with the viewpoint
+#                            predicts its error, which picks pseudo-labels and admits them at a calibrated risk.
 #   3. LAYER LEDGER          The gain over the frozen spine is split over layers along the ray from e = 0 to e_language
 #      (analysis)            (completeness is checked), then verified by knocking layers out.
 #
@@ -361,7 +361,7 @@ class Config:
     labelfree: Tuple[str, ...] = ("hau", "lin", "wol", "nso", "umb", "xho")     # raw audio only, never a label
     dark: Tuple[str, ...] = ("ful", "kam", "mri", "kea")                        # never seen at all before the test
     train_targets: Tuple[str, ...] = ("eng", "fra")                             # languages speech is translated into in training
-    pivots: Tuple[str, ...] = ("eng", "fra", "por")                             # views of the parallax gate
+    pivots: Tuple[str, ...] = ("eng", "fra", "por")                             # text languages of the hub (views of one meaning)
     zero_targets: Tuple[str, ...] = ("por", "cmn", "jpn")                       # no speech translation pair is ever shown
     # --- data
     max_train_sec: float = 25.0
@@ -387,17 +387,15 @@ class Config:
     ema: float = 0.996
     # --- losses
     w_jepa: float = 0.5
-    w_self: float = 0.25
+    w_self: float = 0.25                      # masked -> whole prediction, hub warm-up only
     w_sig: float = 0.05
-    w_compass: float = 0.5
     w_asr: float = 0.3
     w_mt: float = 0.3
-    compass_every: int = 4
-    self_every: int = 2
     label_smoothing: float = 0.1
     # --- schedule
     a_steps: int = 700                        # A: hub warm-up on the frozen spine
     b_steps: int = 9000                       # B: supervised bridge (chart + hub + compass)
+    k_steps: int = 600                        # K: the compass learns to order chart positions (everything else frozen); 0 = raw JEPA energy
     c_rounds: int = 2                         # C: label-free rounds (locate, pseudo-label, gate, train)
     c_steps: int = 1200
     v_steps: int = 4000                       # V: image bridge
@@ -407,6 +405,8 @@ class Config:
     lr: float = 2e-4
     lr_chart: float = 2e-3
     lr_hub: float = 3e-4
+    lr_compass: float = 1e-3
+    c_lr: float = 0.3                         # learning rates of stage C relative to stage B
     warmup: int = 300
     clip: float = 1.0
     weight_decay: float = 0.01
@@ -415,7 +415,8 @@ class Config:
     n_gpu: int = 0                            # 0 = all
     # --- parallax
     gate: str = "parallax"                    # parallax | confidence | fourgate | agreement | none
-    gate_dim: int = 24
+    gate_views: int = 4                       # viewpoints: the language's position and gate_views - 1 neighbours
+    gate_eta: float = 0.5                     # how far each viewpoint moves towards its neighbour
     gate_risk: float = 0.45                   # admitted-label error the calibration must stay under (1 - chrF/100)
     gate_beams: int = 4
     gate_min_share: float = 0.05
@@ -442,6 +443,7 @@ class Config:
     # --- ablation (every trained variant, the full model included, uses this same short schedule)
     abl_a: int = 300
     abl_b: int = 1500
+    abl_k: int = 300
     abl_c: int = 400
     abl_eval_cap: int = 120
     # --- extras of the inferencer
@@ -451,6 +453,7 @@ class Config:
     syn_sentences: int = 700
     syn_spine_steps: int = 1400
     syn_dim: int = 96
+    syn_noise: float = 1.1                    # recording noise of the study languages (the spine was trained with 0.55)
     syn_far: float = 3.0                      # how far the study languages are from what the spine was trained on
 
     @property
@@ -473,23 +476,22 @@ class Config:
 
 _SYN = dict(world="synth", anchors=("a0", "a1", "a2", "a3", "a4", "a5"), labelfree=("u0", "u1", "u2"), dark=("d0", "d1"),
             train_targets=("p0", "p1"), pivots=("p0", "p1", "p2"), zero_targets=("p2",), caption_langs=("p0", "p1"), caption_eval=("p0", "p2"),
-            rank=8, chart_dim=8, speech_from=1, hub_tokens=4, hub_dim=64, gate_dim=12, unlabeled_cap=400, n_images=1200, max_train_sec=1e9,
-            a_steps=150, b_steps=700, c_rounds=2, c_steps=200, v_steps=300, max_frames=3200, max_bs=32, v_bs=32, lr=2e-3, lr_chart=1e-2, lr_hub=1e-3,
+            rank=8, chart_dim=8, speech_from=1, hub_tokens=4, hub_dim=64, unlabeled_cap=400, n_images=1200, max_train_sec=1e9,
+            a_steps=150, b_steps=700, k_steps=250, c_rounds=2, c_steps=200, v_steps=300, max_frames=3200, max_bs=32, v_bs=32, lr=2e-3, lr_chart=1e-2, lr_hub=1e-3, lr_compass=2e-3,
             warmup=40, eval_every=175, save_every=175, valid_per_lang=24, beams=1, eval_bs=64, gate_beams=2, eval_cap=0, eval_cap_other=100, max_new_tokens=14,
-            fix_steps=40, fix_utts=96, ledger_utts=48, abl_a=100, abl_b=400, abl_c=150, abl_eval_cap=100, tts=False, t2i="", label_smoothing=0.05,
+            fix_steps=40, fix_utts=96, ledger_utts=48, abl_a=100, abl_b=400, abl_k=150, abl_c=150, abl_eval_cap=100, tts=False, t2i="", label_smoothing=0.05,
             gate_risk=0.35, ema=0.99, ema_eval=0.98, lora_dropout=0.0)
 
 PRESETS: Dict[str, Dict[str, Any]] = {
     "kaggle_t4x2": {},
-    "kaggle_quick": dict(anchors=("yor", "swh", "nya", "ibo"), labelfree=("hau", "xho"), dark=("kam",), a_steps=200, b_steps=1200, c_rounds=1, c_steps=300,
+    "kaggle_quick": dict(anchors=("yor", "swh", "nya", "ibo"), labelfree=("hau", "xho"), dark=("kam",), a_steps=200, b_steps=1200, k_steps=200, c_rounds=1, c_steps=300,
                          v_steps=600, n_images=6000, eval_every=400, save_every=200, unlabeled_cap=300, eval_cap=120, eval_cap_other=60, abl_a=100, abl_b=400,
-                         abl_c=150, abl_eval_cap=60, t2i=""),
+                         abl_k=100, abl_c=150, abl_eval_cap=60, t2i=""),
     "synth": _SYN,
     "synth_tiny": {**_SYN, "anchors": ("a0", "a1", "a2"), "labelfree": ("u0",), "dark": ("d0",), "syn_sentences": 160, "syn_spine_steps": 60, "syn_dim": 32,
-                   "a_steps": 10, "b_steps": 24, "c_rounds": 1, "c_steps": 8, "v_steps": 10, "eval_every": 12, "save_every": 6, "unlabeled_cap": 60,
+                   "a_steps": 10, "b_steps": 24, "k_steps": 8, "c_rounds": 1, "c_steps": 8, "v_steps": 10, "eval_every": 12, "save_every": 6, "unlabeled_cap": 60,
                    "n_images": 120, "valid_per_lang": 6, "fix_steps": 4, "fix_utts": 16, "ledger_utts": 8, "ledger_path": 3, "fewshot": (8,), "abl_a": 4, "abl_b": 8,
-                   "abl_c": 4, "abl_eval_cap": 12, "eval_cap": 24, "eval_cap_other": 12, "hub_dim": 32, "max_frames": 1200, "max_bs": 12, "warmup": 4,
-                   "gate_dim": 4},
+                   "abl_k": 4, "abl_c": 4, "abl_eval_cap": 12, "eval_cap": 24, "eval_cap_other": 12, "hub_dim": 32, "max_frames": 1200, "max_bs": 12, "warmup": 4},
 }
 
 
