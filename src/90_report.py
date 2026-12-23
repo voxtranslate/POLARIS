@@ -197,7 +197,8 @@ def claim_run(cfg: Config) -> None:
     now = json.loads(json.dumps(asdict(cfg)))
     if os.path.exists(path):
         old = load_json(path)
-        diff = {k: (old.get(k), v) for k, v in now.items() if k not in _FREE and old.get(k) != v}
+        base = json.loads(json.dumps(asdict(Config())))           # a setting added after the run began counts as its default
+        diff = {k: (old.get(k, base[k]), v) for k, v in now.items() if k not in _FREE and old.get(k, base[k]) != v}
         if diff:
             raise ValueError(f"run folder {cfg.run_dir} was started with other settings {diff}. Choose a new EXP_NAME, or restore the settings.")
     save_json(now, path)

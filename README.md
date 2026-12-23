@@ -14,7 +14,7 @@ Novelty was checked against the papers we could find; it is not a proof that nob
 
 1. New notebook, accelerator **GPU T4 x2**, internet **on**.
 2. Import `POLARIS_single_cell.ipynb` and run its only cell. For a first check set `PRESET = "kaggle_quick"` at the top.
-3. A session ends after 12 h; the cell stops by itself after `11 h`. Run the same cell again to continue. If the session was closed, attach the previous output first and copy it back to `/kaggle/working`.
+3. A session ends after 12 h; the cell stops by itself after `11 h`. Run the same cell again to continue. If the session was closed, attach the previous version's output as an input; the run is found and copied back automatically.
 
 Data go to `/kaggle/temp`, results to `/kaggle/working/polaris/<EXP_NAME>`. At most two step checkpoints are kept, besides the best and final weights.
 
