@@ -32,8 +32,9 @@ origin is the untouched model. A small joint-embedding predictive pair is taught
 translation loss orders them; a new language is then located by descending this label-free energy on raw audio. The usual self-prediction error does not
 have this property. \textbf{(2)~Chart parallax.} A model reading a recording once agrees with itself even when wrong. We translate the same audio
 from several nearby positions, let every viewpoint judge every proposal, and learn how the shift of a likelihood predicts the error of a
-pseudo-label. In \num{worlds} controlled worlds where the truth is known, a language placed by the compass reaches chrF++ \num{placeCompass} without labels, against \num{placeEntropy} by entropy
-minimisation, \num{placeNearest} with the nearest language and \num{placeCentroid} with an average adapter. A layer ledger splits the improvement over
+pseudo-label. In \num{worlds} controlled worlds where the truth is known, a language placed by the compass reaches chrF++ \num{placeCompass} without labels: on a par with entropy
+minimisation (\num{placeEntropy}), above the nearest language (\num{placeNearest}) and an average adapter (\num{placeCentroid}). Parallax ranks pseudo-labels slightly but consistently better than confidence, and
+decoding with it adds \num{pxBleu} BLEU. A layer ledger splits the improvement over
 layers and is verified by removing them. The study on 20 low-resource languages of FLEURS, four of them never seen before testing, runs on two T4 GPUs from one notebook cell;
 its tables are included here once that run has finished.
 \end{abstract}
@@ -47,7 +48,7 @@ entropy or confidence, which rewards being certain rather than being right \cite
 POLARIS replaces the judge twice.
 \begin{itemize}
 \item \textbf{Which adapter?} We \emph{teach} the judge. Where labels exist we can observe which of two adapters translates better, so we train a label-free energy to agree. It is then used where labels do not exist (Section~\ref{sec:compass}).
-\item \textbf{Which pseudo-label?} We \emph{move} the judge. A correct translation keeps its likelihood when the viewpoint shifts; an artefact of one adapter does not (Section~\ref{sec:parallax}).
+\item \textbf{Which pseudo-label?} We \emph{move} the judge. The premise is that a correct translation keeps its likelihood when the viewpoint shifts, while an artefact of one adapter does not (Section~\ref{sec:parallax}).
 \end{itemize}
 Both rest on one object, a linear chart of adapters around a frozen model, which also gives exact protection of high-resource languages and a natural path along which to ask which layers did the work (Section~\ref{sec:ledger}).
 
@@ -57,7 +58,7 @@ Both rest on one object, a linear chart of adapters around a frozen model, which
 and conjugate pseudo-labels \cite{conjugate} derive the unsupervised loss from the supervised one. Closest to our compass is Self-Critique and Adapt \cite{sca}, which meta-learns a label-free loss by unrolling inner gradient steps for few-shot classification.
 We need no unrolled gradients: the energy is trained only to order pairs of adapters, its form is a JEPA prediction error, and its purpose is to place a language in a low-dimensional chart.
 \textbf{Latent prediction.} JEPA models predict representations rather than inputs \cite{ijepa}; SIGReg \cite{lejepa} avoids collapse. We use both, and find that the plain JEPA error is \emph{not} informative about adapter quality.
-\textbf{Pseudo-labels.} Monte-Carlo dropout \cite{fomicheva,sequst}, LoRA ensembles \cite{loraens} and ensemble diversity \cite{tsim} estimate reliability from random or separately trained variants of a model, and \cite{dinh} perturbs the input. Our variants are positions of one chart and follow directions between real languages; an ablation replaces these directions by random ones. Self-training is established for speech translation \cite{pino}. Confidence thresholds and strong-view training \cite{fixmatch} are standard; we compare against confidence, a four-part gate (confidence, entropy, round trip, length) and agreement between hypotheses. Thresholds use conformal risk control \cite{crc}.
+\textbf{Pseudo-labels.} Monte-Carlo dropout \cite{fomicheva,sequst}, LoRA ensembles \cite{loraens} and ensemble diversity \cite{tsim} estimate reliability from random or separately trained variants of a model, and \cite{dinh} perturbs the input. Our variants are positions of one low-dimensional chart, and the mapping from their disagreement to an error is learned on labelled languages and tested on languages left out. An ablation shows that the direction of the moves inside the chart is not important (Table~\ref{tab:s-abl}). Self-training is established for speech translation \cite{pino}. Confidence thresholds and strong-view training \cite{fixmatch} are standard; we compare against confidence, a four-part gate (confidence, entropy, round trip, length) and agreement between hypotheses. Thresholds use conformal risk control \cite{crc}.
 \textbf{Low-resource speech translation.} Recent systems scale coverage \cite{omniasr,omnisonar}, align languages with parallel speech \cite{potsa}, or build new benchmarks \cite{naija}. They are complementary: any of them could serve as the spine. The full audit is in \texttt{docs/LITERATURE.md}.
 
 \section{Method}
@@ -90,7 +91,7 @@ Let $\bar E,\bar L$ be the mean energy and mean translation loss on a set $\math
 \begin{proof}
 $a\bar L(\hat e)+b-\varepsilon\le\bar E(\hat e)\le\bar E(e^\star)\le a\bar L(e^\star)+b+\varepsilon$.
 \end{proof}
-The bound is measurable: we report $\varepsilon$, $a$, the rank correlation of $\bar E$ and $\bar L$ and the actual regret for every language, held-out ones included. In our experiments the bound is loose, about as large as the regret of a random position, because $\varepsilon$ is a worst case over all positions; the evidence is the measured rank correlation and regret, not the bound.
+The bound is measurable: we report $\varepsilon$, $a$, the rank correlation of $\bar E$ and $\bar L$ and the actual regret for every language, held-out ones included. In our experiments the bound is loose, often as large as the regret of a random position, because $\varepsilon$ is a worst case over all positions; the evidence is the measured rank correlation and regret, not the bound.
 
 \subsection{Chart parallax}\label{sec:parallax}
 From the position $e$ of a language we take $V-1$ further viewpoints $e_v=e+\eta(a_v-e)$ towards its nearest labelled neighbours. Every viewpoint proposes translations, and every viewpoint $v$ judges every proposal $c$ by its mean token negative log-likelihood $\ell_v(c)$. The evidence on $c$,
@@ -118,7 +119,7 @@ By construction languages vary along few directions, so this study can show that
 \ptable{synth}{main}{Controlled world: speech to text on the test set.}{tab:s-main}
 \pfig{synth}{scores}{Controlled world: frozen spine and POLARIS.}{fig:s-scores}{0.75}
 \ptable{synth}{worlds}{Replication in independent worlds (new words, sounds, languages, spine and training seed). Means over the five languages without labels of each world. World~1 is shown in detail below.}{tab:s-worlds}
-\paragraph{The compass finds languages.} Table~\ref{tab:s-place} places label-free and unseen languages with the \emph{same} weights by different rules. The energy orders positions like the translation loss on languages it was never trained on (Table~\ref{tab:s-fid}, Figure~\ref{fig:s-fid}).
+\paragraph{Placing a new language.} Table~\ref{tab:s-place} places label-free and unseen languages with the \emph{same} weights by different rules. The energy orders positions like the translation loss on languages it was never trained on (Table~\ref{tab:s-fid}, Figure~\ref{fig:s-fid}).
 \ptable{synth}{placement}{chrF++ after placing a language by each rule. ``$k$ labels'' minimises the translation loss on $k$ labelled utterances and is a reference that uses labels.}{tab:s-place}
 \ptable{synth}{fidelity}{Does the label-free energy order positions like the translation loss? Regret is in nats of the translation loss.}{tab:s-fid}
 \pfig{synth}{compass_fidelity}{Energy against translation loss; each point is a position in the chart. The ring marks the minimum of the energy.}{fig:s-fid}{1}
@@ -165,8 +166,8 @@ Table~\ref{tab:pub} lists published scores per language; since the spine is publ
 \IfFileExists{literature.tex}{\adjustbox{max width=\linewidth}{\input{literature.tex}}}{\pending{literature}}\end{table}
 
 \section{Limitations}
-(1)~The controlled world favours a low-dimensional chart; whether 16 numbers suffice for real languages is an empirical question that Table~\ref{tab:place} answers. (2)~The compass is trained on few labelled languages; for a language unlike all of them the ordering may fail, which can only be detected with some labels.
-(3)~FLEURS is read speech with about 2{,}000 sentences; conversational speech is harder. (4)~The finite-sample correction of the gate assumes that a new language behaves like the worst labelled one. (5)~SeamlessM4T may have seen sentences of FLORES, on which FLEURS is built, during pretraining; this affects spine and POLARIS alike. (6)~SeamlessM4T is released for non-commercial use.
+(1)~The controlled world favours a low-dimensional chart; whether 16 numbers suffice for real languages is an empirical question that Table~\ref{tab:place} answers. (2)~The compass is trained on few labelled languages; for a language unlike all of them the ordering may fail, which can only be detected with some labels. In the controlled study it is no better than entropy minimisation.
+(3)~FLEURS is read speech with about 2{,}000 sentences; conversational speech is harder. (4)~The finite-sample correction of the gate assumes that a new language is no worse than the worst labelled one; the controlled study contains a language that violates this. (5)~SeamlessM4T may have seen sentences of FLORES, on which FLEURS is built, during pretraining; this affects spine and POLARIS alike. (6)~SeamlessM4T is released for non-commercial use.
 
 \section{Reproducing and updating this document}
 Running \texttt{POLARIS\_single\_cell.ipynb} writes \texttt{paper\_bundle.zip}. \texttt{python scripts/build\_paper.py --real paper\_bundle.zip} copies tables, figures and in-text numbers into place and rebuilds this PDF.

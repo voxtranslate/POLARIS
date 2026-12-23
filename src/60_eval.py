@@ -43,11 +43,12 @@ class Evaluator:
         return a, [r for r in rs if stable_hash("sup" + r["sid"]) % 3 != 0]
 
     def coords(self) -> Dict[str, torch.Tensor]:
-        """Final positions: trained ones for languages with training data, a compass fix for the dark ones."""
+        """Final positions: trained ones for languages with training data, a compass fix for the dark ones.  Without label-free
+        rounds nobody has moved the label-free languages from their initial value, so they get a fix from their audio here."""
         def run():
             out = {l: {"e": self.M.E[self.M.lix[l]].detach().cpu().tolist(), "method": "trained"} for l in self.M.langs}
-            jobs = [l for l in self.cfg.dark]
-            res = self.fleet.map(jobs, lambda M, l: locate(M, self.data, self.support(l), self.cfg.locate, self.cfg.seed, trace=True), "compass fixes (unseen languages)")
+            jobs = list(self.cfg.dark) + ([l for l in self.cfg.labelfree if self.data.unlab[l]] if self.cfg.c_rounds == 0 and self.cfg.adapter != "none" else [])
+            res = self.fleet.map(jobs, lambda M, l: locate(M, self.data, self.data.unlab[l] if l in self.cfg.labelfree else self.support(l), self.cfg.locate, self.cfg.seed, trace=True), "compass fixes (unseen languages)")
             for l, r in zip(jobs, res):
                 out[l] = {**{k: (v.cpu().tolist() if torch.is_tensor(v) else v) for k, v in r.items()}}
             return out

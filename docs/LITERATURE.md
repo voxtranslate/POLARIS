@@ -26,13 +26,13 @@ the frozen model, to agree with the translation loss; (b) using it to place a la
 | Prior work | What it does | What is different here |
 |---|---|---|
 | Confidence, entropy, FixMatch-type thresholds; self-training for speech translation (Pino et al., 2020) | One look, one score per hypothesis | Several positions of the language chart propose, and all of them judge every proposal |
-| Unsupervised quality estimation with Monte-Carlo dropout (Fomicheva et al., 2020); uncertainty-aware self-training (SeqUST, 2023) | Random perturbation of the network | The moves follow directions between real languages. The ablation "random viewpoints" uses equal-sized random moves and tests whether this matters |
+| Unsupervised quality estimation with Monte-Carlo dropout (Fomicheva et al., 2020); uncertainty-aware self-training (SeqUST, 2023) | Random perturbation of the network | The moves stay inside a low-dimensional chart of languages, and the error is learned from the shift. The direction of the move does not matter: random moves inside the chart did as well in the synthetic study |
 | LoRA ensembles (Wang et al., 2023); ensemble diversity for self-training (Odonnat et al., 2023) | Several separately trained members | One set of weights; members are positions of one linear chart, so they cost no training or storage |
 | Perturbation-based quality estimation (Dinh and Niehues, 2023) | Perturbs the input and compares outputs | Perturbs the adapter and compares likelihoods |
 | Adapter teachers for unlabelled languages (USM, 2023) | One adapter labels new languages | The teacher is located per language, then checked from its neighbours |
 | Conformal risk control (Angelopoulos et al., 2022) | Calibrated thresholds | Used as is, per language, with that language left out of the risk model |
 
-**Claimed as new:** moving a speech translation model along directions between languages in an adapter chart, and learning from the shift of the likelihoods, on labelled
+**Claimed as new:** moving a speech translation model inside an adapter chart, and learning from the shift of the likelihoods, on labelled
 languages placed as if they were new, which pseudo-label to pick and whether to admit it. We found no paper that does this; the search was not exhaustive.
 
 ## 3. Layer ledger (analysis, not claimed as new in principle)

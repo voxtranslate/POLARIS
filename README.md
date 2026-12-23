@@ -5,7 +5,7 @@ Speech, text and image translation for low-resource languages, including languag
 | | Idea | Why it is new |
 |---|---|---|
 | **Sky chart + compass** | A language is a point with 16 coordinates; its adapter is linear in the point. A label-free energy is *taught* on labelled languages to order points as the translation loss would, then locates new languages from raw audio. | Earlier work mixes adapters by minimising entropy (EMEA) or meta-learns a loss through unrolled gradients (Self-Critique and Adapt). The closest papers and the differences are in [docs/LITERATURE.md](docs/LITERATURE.md). |
-| **Chart parallax** | The same audio is translated from several nearby points; how the likelihood of a translation shifts with the viewpoint predicts its error, picks pseudo-labels and admits them at a calibrated risk. | Usual gates look once, with the model's own confidence. |
+| **Chart parallax** | The same audio is translated from several nearby points; how the likelihood of a translation shifts with the viewpoint predicts its error, picks pseudo-labels and sets the admission threshold. | Usual gates look once, with the model's own confidence. |
 | **Layer ledger** (analysis) | Splits the improvement over layers so that the credits sum to it, then checks the claim by removing the layers. | Known attribution theory applied along the path from the spine to a language. |
 
 Novelty was checked against the papers we could find; it is not a proof that nobody has done it.
