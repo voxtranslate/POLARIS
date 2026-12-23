@@ -397,9 +397,7 @@ class Trainer:
 # ---------------------------------------------------------------------------------------------------- decoding helpers
 def translate(fleet: Fleet, data: Data, recs: Sequence[Dict], tl: str, coords: Optional[Dict[str, torch.Tensor]], beams: int, desc: str = "") -> List[str]:
     """Speech -> text in tl.  coords: chart position per language, None = the frozen spine."""
-    order = sorted(range(len(recs)), key=lambda i: -recs[i]["n"])
-    size = fleet.cfg.eval_bs
-    parts = [order[i:i + size] for i in range(0, len(order), size)]
+    parts = by_length(recs, fleet.cfg.eval_bs, longest_first=True)
 
     def fn(M: Polaris, ix: List[int]) -> List[str]:
         M.set_train(False)

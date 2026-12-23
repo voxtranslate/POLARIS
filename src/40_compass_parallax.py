@@ -9,6 +9,19 @@ def fixed_batches(recs: Sequence[Dict], n: int, bs: int, seed: int) -> List[List
     return [pick[i:i + bs] for i in range(0, len(pick), bs)]
 
 
+def by_length(recs: Sequence[Dict], size: int, longest_first: bool = False) -> List[List[int]]:
+    """Indices of utterances in batches of similar length: at most ``size``, fewer when they are long, because the memory of
+    attention grows with batch x length^2 (never more than 8 clips of 30 s, or the same cost)."""
+    order, out = sorted(range(len(recs)), key=lambda i: -recs[i]["n"] if longest_first else recs[i]["n"]), []
+    for i in order:
+        b = out[-1] if out else None
+        if b is None or len(b) >= size or (len(b) + 1) * max(recs[b[0]]["n"], recs[i]["n"]) ** 2 > 8 * 1500 ** 2:
+            out.append([i])
+        else:
+            b.append(i)
+    return out
+
+
 @torch.no_grad()
 def cache_low(M: Polaris, data: Data, batches: List[List[Dict]]) -> List[Dict]:
     out = []
@@ -195,9 +208,8 @@ def observe(M: Polaris, data: Data, recs: List[Dict], e: torch.Tensor, exclude: 
 def observe_all(fleet: Fleet, data: Data, jobs: List[Tuple[List[Dict], torch.Tensor, str]], desc: str) -> Dict[str, Any]:
     items = []
     for recs, e, ex in jobs:
-        rs = sorted(recs, key=lambda r: r["n"])
         size = max(4, fleet.cfg.eval_bs // 2) if fleet.cfg.world == "real" else fleet.cfg.eval_bs
-        items += [(rs[i:i + size], e, ex) for i in range(0, len(rs), size)]
+        items += [([recs[i] for i in ix], e, ex) for ix in by_length(recs, size)]
     out = fleet.map(items, lambda M, it: observe(M, data, *it), desc)
     cat = {k: np.concatenate([o[k] for o in out]) for k in ("nll", "ent", "trip")}
     return {**cat, "recs": [r for o in out for r in o["recs"]], "cand": [c for o in out for c in o["cand"]]}

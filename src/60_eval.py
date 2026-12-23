@@ -281,17 +281,19 @@ class Evaluator:
 
 def speech_codes(fleet: Fleet, data: Data, recs: Sequence[Dict], coords: Optional[Dict[str, torch.Tensor]]) -> np.ndarray:
     """Hub codes of speech, moved to the English view by the predictor."""
-    parts = [list(recs[i:i + 16]) for i in range(0, len(recs), 16)]
+    parts = by_length(recs, min(16, fleet.cfg.eval_bs), longest_first=True)
 
     @torch.no_grad()
-    def fn(M: Polaris, p: List[Dict]) -> np.ndarray:
+    def fn(M: Polaris, ix: List[int]) -> np.ndarray:
         M.set_train(False)
+        p = [recs[i] for i in ix]
         x, m = data.feats(p)
         e = None if coords is None else torch.stack([coords[r["lang"]].to(M.device) for r in p])
         with M.amp():
             mem, mm = M.hear_up(M.hear_low(x.to(M.device), m.to(M.device)), m.to(M.device), e)
         return flat(M.predict(M.pool(mem, mm), [M.hub_lang] * len(p)))
-    return np.concatenate(fleet.map(parts, fn))
+    Z = np.concatenate(fleet.map(parts, fn))
+    return Z[np.argsort([i for ix in parts for i in ix])]         # back to the order of recs
 
 
 def image_codes(fleet: Fleet, st: ImageStore, ix: Sequence[int]) -> np.ndarray:

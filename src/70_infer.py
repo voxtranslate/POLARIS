@@ -346,8 +346,8 @@ class Inferencer:
         X = torch.tensor([full], device=self.M.device).expand(len(mem), -1)
         with self.M.amp():
             h = self.M.spine.decode(X, torch.ones_like(X), mem, mm)[:, 1:-1]
-            lp = F.log_softmax(self.M.spine.t2t.lm_head(h).float(), -1)
-        nl = -lp.gather(2, torch.tensor([ids], device=self.M.device).expand(len(mem), -1)[..., None])[..., 0]
+            y = torch.tensor(ids, device=self.M.device)            # row by row: a full table over 256k words would need gigabytes
+            nl = torch.stack([F.cross_entropy(self.M.spine.t2t.lm_head(r).float(), y, reduction="none") for r in h])
         return [self.M.tok.decode([i]) or "." for i in ids], nl.cpu().numpy()
 
     def explain_speech(self, rec: Dict, target: str) -> Dict:
