@@ -4,9 +4,10 @@
     python scripts/build_paper.py --synth a.zip [b.zip ...]    # controlled study: main world first, then independent worlds
     python scripts/build_paper.py                              # only recompile
 """
-import random, argparse
+import argparse
 import json
 import os
+import random
 import shutil
 import subprocess
 import zipfile
@@ -48,17 +49,14 @@ def numbers(runs: list, seeds: int) -> str:
 def paired(runs: list) -> dict:
     """Compass minus each other rule over all languages without labels.  95 % intervals: bootstrap over worlds, then over their languages."""
     W = [list(r["eval"]["placement"].values()) for r in runs if r.get("eval")]
-    out, rng = {}, random.Random(0)
+    out = {}
     if not all("loss" in c["compass"] for w in W for c in w):
         return out
     for _, name in RULES:
         if name == "compass":
             continue
-        out[name] = {"wins": sum(c["compass"]["loss"] < c[name]["loss"] for w in W for c in w), "n": sum(map(len, W)), "level": {m: mean(c[name][m] for w in W for c in w) for m in ("loss", "chrf")}}
-        for m in ("loss", "chrf"):
-            D = [[c["compass"][m] - c[name][m] for c in w] for w in W]
-            B = sorted(mean(x for w in rng.choices(D, k=len(D)) for x in rng.choices(w, k=len(w))) for _ in range(4000))
-            out[name][m] = (mean(x for w in D for x in w), B[100], B[3899])
+        out[name] = {"wins": sum(c["compass"]["loss"] < c[name]["loss"] for w in W for c in w), "n": sum(map(len, W)), "level": {m: mean(c[name][m] for w in W for c in w) for m in ("loss", "chrf")},
+                     **{m: boot([[c["compass"][m] - c[name][m] for c in w] for w in W]) for m in ("loss", "chrf")}}
     return out
 
 
@@ -74,6 +72,59 @@ def paired_table(runs: list, path: str) -> None:
         f.write("\\begin{tabular}{l r r r r r}\n\\toprule\nRule & Loss & Compass minus rule [95\\%] & Compass better & chrF++ & Compass minus rule [95\\%]\\\\\n\\midrule\n" + "\\\\\n".join(rows) + "\\\\\n\\bottomrule\n\\end{tabular}\n")
 
 
+def boot(groups: list) -> tuple:
+    """Mean over all values and its 95 % interval; resamples the groups (worlds), then the values of each."""
+    rng = random.Random(0)
+    B = sorted(mean(x for g in rng.choices(groups, k=len(groups)) for x in rng.choices(g, k=len(g))) for _ in range(4000))
+    return mean(x for g in groups for x in g), B[100], B[3899]
+
+
+def followup(runs: list, out: str) -> str:
+    """Tables and in-text numbers of studies/compass_followup.py (paper/studies.json)."""
+    p = os.path.join(PAPER, "studies.json")
+    if not os.path.exists(p):
+        return ""
+    S, iv, n = json.load(open(p)), lambda t, d: f"{t[0]:+.{d}f} [{t[1]:+.{d}f}, {t[2]:+.{d}f}]", {}
+    W = [str(r["config"]["syn_world"]) for r in runs]
+    if all(w in S.get("placement", {}) for w in W):
+        P = {w: r["eval"]["placement"] for w, r in zip(W, runs)}
+        g = lambda name, m: [[(P[w][l][name] if name in P[w][l] else S["placement"][w][name][l])[m] for l in P[w]] for w in W]
+        diff = lambda a, b, m: [[x - y for x, y in zip(u, v)] for u, v in zip(g(a, m), g(b, m))]
+        rows = []
+        for key, name, label in (("", "compass", "entropy + taught latent part (the compass)"), ("Again", "taught again", "the same, taught again with other random numbers"), ("Latent", "latent alone", "taught latent part alone"),
+                                 ("Untaught", "not taught", "entropy + latent part, not taught"), ("RawLatent", "latent alone, not taught", "latent part alone, not taught"), ("", "entropy", "entropy alone")):
+            flat = lambda m: mean(x for u in g(name, m) for x in u)
+            d = None if name == "entropy" else diff(name, "entropy", "loss")
+            rows.append(" & ".join([label, f"{flat('loss'):.3f}", f"{flat('chrf'):.1f}", iv(boot(d), 3) if d else "", f"{sum(x < 0 for u in d for x in u)}/{sum(map(len, d))}" if d else ""]))
+            if key:
+                n["v" + key + "Loss"], n["v" + key + "Chrf"], n["v" + key + "Diff"], n["v" + key + "Wins"] = f"{flat('loss'):.3f}", f"{flat('chrf'):.1f}", iv(boot(d), 3), str(sum(x < 0 for u in d for x in u))
+        n["vBothLatent"] = iv(boot(diff("compass", "latent alone", "loss")), 3)
+        with open(os.path.join(out, "tables", "variants.tex"), "w", encoding="utf-8") as f:
+            f.write("\\begin{tabular}{l r r r r}\n\\toprule\nEnergy & Loss & chrF++ & Loss minus entropy alone [95\\%] & Better\\\\\n\\midrule\n" + "\\\\\n".join(rows) + "\\\\\n\\bottomrule\n\\end{tabular}\n")
+    if all(w in S.get("selftrain", {}) for w in W):
+        rows = []
+        for ro in ("labelled", "label-free", "unseen"):
+            c = [[(r["eval"]["s2tt"][l]["polaris"][m], x[m]) for l, x in S["selftrain"][w]["entropy"].items() if x["role"] == ro] for m in ("chrf",) for w, r in zip(W, runs)]
+            d = boot([[a - b for a, b in u] for u in c])
+            k = sum(a > b for u in c for a, b in u)
+            rows.append(f"{ro} & {mean(a for u in c for a, _ in u):.1f} & {mean(b for u in c for _, b in u):.1f} & {iv(d, 1)} & {k}/{sum(map(len, c))}")
+            n["st" + {"labelled": "Lab", "label-free": "Free", "unseen": "Dark"}[ro]] = iv(d, 1)
+        with open(os.path.join(out, "tables", "selftrain.tex"), "w", encoding="utf-8") as f:
+            f.write("\\begin{tabular}{l r r r r}\n\\toprule\nLanguages & Compass & Entropy & Difference in chrF++ [95\\%] & Compass better\\\\\n\\midrule\n" + "\\\\\n".join(rows) + "\\\\\n\\bottomrule\n\\end{tabular}\n")
+    return "\\makeatletter\n" + "".join(f"\\expandafter\\def\\csname n@{k}\\endcsname{{{v}}}\n" for k, v in n.items()) + "\\makeatother\n"
+
+
+def parallax_numbers(runs: list) -> str:
+    A = [[v["aurc"] for x in r["gate"] for v in x["languages"].values()] for r in runs]
+    f = [a for u in A for a in u]
+    d = boot([[a["parallax"] - a["confidence"] for a in u] for u in A])
+    b = boot([[x["parallax"]["bleu"] - x["polaris"]["bleu"] for x in r["eval"]["s2tt"].values() if "parallax" in x] for r in runs])
+    bad = [v["error_admitted"] for r in runs for x in r["gate"] for v in x["languages"].values() if (v["error_admitted"] or 0) > r["config"]["gate_risk"]]
+    n = {"gParallax": f"{mean(a['parallax'] for a in f):.3f}", "gConfidence": f"{mean(a['confidence'] for a in f):.3f}", "gDiff": f"{d[0]:+.3f} [{d[1]:+.3f}, {d[2]:+.3f}]", "gWins": str(sum(a["parallax"] < a["confidence"] for a in f)),
+         "gCells": str(len(f)), "gFour": str(sum(a["parallax"] < a["four gates"] for a in f)), "gAgree": str(sum(a["parallax"] < a["agreement"] for a in f)), "pxBleuCI": f"{b[0]:+.1f} [{b[1]:+.1f}, {b[2]:+.1f}]", "gBad": str(len(bad)), "gBadMax": f"{max(bad):.2f}" if bad else "--"}
+    return "\\makeatletter\n" + "".join(f"\\expandafter\\def\\csname n@{k}\\endcsname{{{v}}}\n" for k, v in n.items()) + "\\makeatother\n"
+
+
 def worlds_table(runs: list, path: str) -> None:
     f = lambda x: "--" if x is None else f"{x:.1f}"
     rows = []
@@ -83,7 +134,7 @@ def worlds_table(runs: list, path: str) -> None:
         D = e.get("displacement") or {}
         far = [(x["1.00"]["first"]["chrf"], x["1.00"]["parallax"]["chrf"]) for x in D.values()]
         nl = [x for x in S if x["role"] != "labelled"]
-        rows.append([str(i + 1), *[mean(p[k]["chrf"] for p in P) for _, k in RULES[::-1]][::-1], mean(x["polaris"]["bleu"] for x in nl), mean(x["parallax"]["bleu"] for x in nl) if all("parallax" in x for x in nl) else None,
+        rows.append([str(r["config"].get("syn_world", i + 1)), *[mean(p[k]["chrf"] for p in P) for _, k in RULES[::-1]][::-1], mean(x["polaris"]["bleu"] for x in nl), mean(x["parallax"]["bleu"] for x in nl) if all("parallax" in x for x in nl) else None,
                      mean(x[0] for x in far) if far else None, mean(x[1] for x in far) if far else None])
     if len(rows) > 1:
         rows.append(["mean", *[mean(r[j] for r in rows) if all(r[j] is not None for r in rows) else None for j in range(1, len(rows[0]))]])
@@ -114,6 +165,8 @@ def take(bundles: list, dest: str) -> None:
             f.write(numbers(runs, len({r["seed"] for r in runs[0].get("ablation") or []}) or 1))
         worlds_table(runs, os.path.join(out, "tables", "worlds.tex"))
         paired_table(runs, os.path.join(out, "tables", "paired.tex"))
+        with open(os.path.join(out, "numbers.tex"), "a", encoding="utf-8") as f:
+            f.write(followup(runs, out) + parallax_numbers(runs))
     if text:
         with open(keep, "w", encoding="utf-8") as f:
             f.write(text)
