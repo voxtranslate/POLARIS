@@ -55,7 +55,8 @@ class ChartLoRA(nn.Module):
 class Spine(nn.Module):
     def __init__(self, cfg: Config, device: torch.device, state: Optional[Dict] = None):
         super().__init__()
-        from transformers import SeamlessM4Tv2Config, SeamlessM4Tv2ForSpeechToText, SeamlessM4Tv2ForTextToText
+        from transformers import SeamlessM4Tv2Config, SeamlessM4Tv2ForSpeechToText, SeamlessM4Tv2ForTextToText, logging as hf_logging
+        hf_logging.set_verbosity_error()                          # the checkpoint also holds the voice decoder, which is not loaded
         dt = compute_dtype(device)
         if cfg.world == "real":
             t2t = SeamlessM4Tv2ForTextToText.from_pretrained(cfg.spine, torch_dtype=dt)

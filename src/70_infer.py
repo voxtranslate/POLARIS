@@ -61,7 +61,7 @@ def fig_scores(ev: Dict, cfg: Config, out: str) -> str:
     ax.plot(x + 0.2, [S[l]["polaris"]["chrf_chance"] for l in ls], "_", color=INK, ms=11, mew=1.5, label="chance (another sentence's reference)")
     ax.bar_label(b, fmt="%.0f", fontsize=7, color=INK2, padding=1)
     ax.set_xticks(x, [lang_name(l) for l in ls], rotation=45, ha="right")
-    top = ax.get_ylim()[1] * 1.12
+    top = ax.get_ylim()[1] * 1.22
     ax.set_ylim(0, top)
     for ro in ("labelled", "label-free", "unseen"):
         ix = [i for i, l in enumerate(ls) if S[l]["role"] == ro]
@@ -83,7 +83,7 @@ def fig_curves(hist: Dict, out: str) -> str:
     ax[0].plot([r["step"] for r in B if "st" in r], [r["st"] for r in B if "st" in r], color=REST, label="train (smoothed CE)")
     vb = [r for r in va if "loss" in r]
     ax[0].plot([r["step"] for r in vb], [r["loss"] for r in vb], color=SLOT[0], marker="o", ms=4, label="valid (CE)")
-    ax[0].set_title("Translation loss"); ax[0].legend(fontsize=7)
+    ax[0].set_title("Translation loss"); ax[0].legend(fontsize=7, loc="center right")
     ax[1].plot([r["step"] for r in vb], [r["chrf"] for r in vb], color=SLOT[0], marker="o", ms=4, label="valid")
     ax[1].plot([r["step"] for r in vb], [r["chrf_chance"] for r in vb], color=REST, lw=1.5, ls="--", label="chance")
     ax[1].set_title("Valid chrF++ (labelled languages)"); ax[1].legend(fontsize=7)
@@ -100,7 +100,8 @@ def fig_curves(hist: Dict, out: str) -> str:
         for s, c in Counter(x["stage"] for x in tr).items():
             first = min(x["step"] for x in tr if x["stage"] == s)
             a.axvline(first, color=GRID, lw=1)
-            a.text(first, a.get_ylim()[1], " " + s, fontsize=6, color=INK2, va="bottom")
+            if a is ax[0]:                                        # named once, inside the plot
+                a.text(first, a.get_ylim()[1] * 0.99, s, fontsize=6, color=INK2, va="top", ha="left", rotation=90)
     return finish(fig, out, "training")
 
 
@@ -167,7 +168,7 @@ def fig_gate(reports: List[Dict], out: str) -> None:
     ax[2].bar(x - 0.2, [v["error_all"] for v in L.values()], 0.36, color=REST, label="all pseudo-labels")
     ax[2].bar(x + 0.2, [v["error_admitted"] or 0 for v in L.values()], 0.36, color=SLOT[0], label="admitted")
     ax[2].plot(x + 0.2, [v["predicted_risk"] or np.nan for v in L.values()], "_", color=INK, ms=14, mew=1.5, label="predicted by the gate")
-    ax[2].set_xticks(x, [lang_name(l) for l in L], rotation=30, ha="right"); ax[2].legend(fontsize=7); ax[2].grid(axis="x", visible=False)
+    ax[2].set_xticks(x, [lang_name(l) for l in L], rotation=30, ha="right"); ax[2].set_ylim(0, 1.5 * ax[2].get_ylim()[1]); ax[2].legend(fontsize=7, loc="upper left"); ax[2].grid(axis="x", visible=False)
     ax[2].set_title("Error of admitted labels"); ax[2].set_ylabel("1 - chrF++")
     finish(fig, out, "parallax_gate")
 
