@@ -32,7 +32,7 @@ origin is the untouched model. A new language is located from raw audio by minim
 taught, on labelled languages, what entropy gets wrong, so that their sum \emph{orders} positions of the chart the way the translation loss does. \textbf{(2)~Chart parallax.} A model reading a recording once agrees with itself even when wrong. We translate the same audio
 from several nearby positions, let every viewpoint judge every proposal, and learn how the shift of a likelihood predicts the error of a
 pseudo-label. We test the design on \num{worlds} controlled worlds that were not used to develop it. A language placed by the compass has a lower translation loss than one placed by entropy minimisation
-for \num{lossWinsEntropy} of \num{cells} languages (chrF++ \num{placeCompass} against \num{placeEntropy}); 32 labelled utterances give \num{placeLabels}. The gain over simply taking the nearest labelled language (\num{placeNearest}) is not established. Parallax ranks pseudo-labels slightly better than confidence, and
+for \num{lossWinsEntropy} of \num{cells} languages (chrF++ \num{placeCompass} against \num{placeEntropy}); 32 labelled utterances give \num{placeLabels}. After two rounds of self-training the gap is \num{stFree} chrF++ on languages without labels and \num{stDark} on languages never used in training. The gain over simply taking the nearest labelled language (\num{placeNearest}) is not established. Parallax ranks pseudo-labels slightly better than confidence, and
 decoding with it adds \num{pxBleu} BLEU. A layer ledger splits the improvement over
 layers and is verified by removing them. The study on 20 low-resource languages of FLEURS, four of them never seen before testing, runs on two T4 GPUs from one notebook cell;
 its tables are included here once that run has finished.
@@ -170,11 +170,11 @@ Table~\ref{tab:pub} lists published scores per language; since the spine is publ
 \IfFileExists{literature.tex}{\adjustbox{max width=\linewidth}{\input{literature.tex}}}{\pending{literature}}\end{table}
 
 \section{Limitations}
-(1)~The controlled world favours a low-dimensional chart; whether 16 numbers suffice for real languages is an empirical question that Table~\ref{tab:place} answers. (2)~The compass is trained on few labelled languages; for a language unlike all of them the ordering may fail, which can only be detected with some labels. In the controlled study it beats entropy minimisation, but not reliably the nearest labelled language, and its size varies between worlds and training seeds.
-(3)~FLEURS is read speech with about 2{,}000 sentences; conversational speech is harder. (4)~The finite-sample correction of the gate assumes that a new language is no worse than the worst labelled one; the controlled study contains a language that violates this. (5)~SeamlessM4T may have seen sentences of FLORES, on which FLEURS is built, during pretraining; this affects spine and POLARIS alike. (6)~SeamlessM4T is released for non-commercial use.
+(1)~The controlled world favours a low-dimensional chart; whether 16 numbers suffice for real languages is an empirical question that Table~\ref{tab:place} answers. (2)~The compass is trained on few labelled languages; for a language unlike all of them the ordering may fail, which can only be detected with some labels. In the controlled study it beats entropy minimisation, but not reliably the nearest labelled language, and the size of the gain varies between worlds and training seeds.
+(3)~FLEURS is read speech with about 2{,}000 sentences; conversational speech is harder. (4)~The finite-sample correction of the gate assumes that a new language is no worse than the worst labelled one; in the controlled study the limit is exceeded in \num{gBad} of \num{gCells} cases. (5)~SeamlessM4T may have seen sentences of FLORES, on which FLEURS is built, during pretraining; this affects spine and POLARIS alike. (6)~SeamlessM4T is released for non-commercial use.
 
 \section{Reproducing and updating this document}
-Running \texttt{POLARIS\_single\_cell.ipynb} writes \texttt{paper\_bundle.zip}. \texttt{python scripts/build\_paper.py --real paper\_bundle.zip} copies tables, figures and in-text numbers into place and rebuilds this PDF.
+Running \texttt{POLARIS\_single\_cell.ipynb} writes \texttt{paper\_bundle.zip}. \texttt{python scripts/build\_paper.py {-}{-}real paper\_bundle.zip} copies tables, figures and in-text numbers into place and rebuilds this PDF.
 
 \bibliographystyle{unsrtnat}
 \bibliography{refs}
