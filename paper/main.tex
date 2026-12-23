@@ -128,7 +128,7 @@ By construction languages vary along few directions, so this study can show that
 \pfig{synth}{parallax_gate}{Risk against coverage, error correlation of the viewpoints, and error of the admitted labels.}{fig:s-gate}{1}
 \ptable{synth}{displacement}{What if the compass were wrong? Languages without labels are moved from their position towards the centre of the chart; the gate is not told (test set, mean over languages).}{tab:s-disp}
 \paragraph{Ablations.} All variants use the same short schedule (Table~\ref{tab:s-abl}); variants of placement and gate share the weights of the full model up to stage C.
-\ptable{synth}{ablation}{Ablations in the controlled world (mean $\pm$ standard deviation over \num{seeds} training seeds; the world and its test set are fixed). Every gate admits the same number of labels.}{tab:s-abl}
+\ptable{synth}{ablation}{Ablations in the controlled world (mean $\pm$ standard deviation over \num{seeds} training seeds; the world and its test set are fixed). Confidence, agreement and the four gates admit as many labels as parallax does; the gates with one viewpoint or random viewpoints set their own threshold, and ``none'' admits everything.}{tab:s-abl}
 \ptable{synth}{init}{Initial values of all trainable weights (controlled world; the real model uses the same rules).}{tab:init}
 \paragraph{Which layers?} \
 \pfig{synth}{ledger}{Layer ledger of the controlled world.}{fig:s-ledger}{0.8}
