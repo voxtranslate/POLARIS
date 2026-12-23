@@ -28,9 +28,8 @@
 Most languages have recordings but no translations. We ask how far one frozen multilingual speech-and-text model can be carried to such languages
 without a single label. POLARIS (\emph{Pseudo-labeled Omnimodal Latent-predictive Adapter-bridged Representation and Interlingua Synthesis}) makes
 two contributions. \textbf{(1)~Sky chart and compass.} Every language is a point in a 16-dimensional chart; its adapter is linear in the point, and the
-origin is the untouched model. A small joint-embedding predictive pair is taught, on labelled languages, to \emph{order} positions of the chart the way the
-translation loss orders them; a new language is then located by descending this label-free energy on raw audio. The usual self-prediction error does not
-have this property. \textbf{(2)~Chart parallax.} A model reading a recording once agrees with itself even when wrong. We translate the same audio
+origin is the untouched model. A new language is located from raw audio by minimising the decoder's entropy \emph{plus a correction}: a small joint-embedding predictive pair that is
+taught, on labelled languages, what entropy gets wrong, so that their sum \emph{orders} positions of the chart the way the translation loss does. \textbf{(2)~Chart parallax.} A model reading a recording once agrees with itself even when wrong. We translate the same audio
 from several nearby positions, let every viewpoint judge every proposal, and learn how the shift of a likelihood predicts the error of a
 pseudo-label. In \num{worlds} controlled worlds where the truth is known, a language placed by the compass reaches chrF++ \num{placeCompass} without labels: on a par with entropy
 minimisation (\num{placeEntropy}), above the nearest language (\num{placeNearest}) and an average adapter (\num{placeCentroid}). Parallax ranks pseudo-labels slightly but consistently better than confidence, and
@@ -47,7 +46,7 @@ entropy or confidence, which rewards being certain rather than being right \cite
 
 POLARIS replaces the judge twice.
 \begin{itemize}
-\item \textbf{Which adapter?} We \emph{teach} the judge. Where labels exist we can observe which of two adapters translates better, so we train a label-free energy to agree. It is then used where labels do not exist (Section~\ref{sec:compass}).
+\item \textbf{Which adapter?} We \emph{teach} the judge. Where labels exist we can observe which of two adapters translates better and where the model's entropy points the wrong way, so we train a label-free correction of the entropy. It is then used where labels do not exist (Section~\ref{sec:compass}).
 \item \textbf{Which pseudo-label?} We \emph{move} the judge. The premise is that a correct translation keeps its likelihood when the viewpoint shifts, while an artefact of one adapter does not (Section~\ref{sec:parallax}).
 \end{itemize}
 Both rest on one object, a linear chart of adapters around a frozen model, which also gives exact protection of high-resource languages and a natural path along which to ask which layers did the work (Section~\ref{sec:ledger}).
@@ -56,7 +55,7 @@ Both rest on one object, a linear chart of adapters around a frozen model, which
 \textbf{Generated adapters.} Contextual parameter generation \cite{cpg} and MAD-G \cite{madg} generate weights from language embeddings or typology. A new language there needs typological features or labels.
 \textbf{Adapting without labels.} EMEA \cite{emea} mixes adapters by minimising output entropy; ZGUL \cite{zgul} learns a fusion from typology. Test-time training \cite{ttt} descends a self-supervised loss, MT3 \cite{mt3} meta-learns the starting point,
 and conjugate pseudo-labels \cite{conjugate} derive the unsupervised loss from the supervised one. Closest to our compass is Self-Critique and Adapt \cite{sca}, which meta-learns a label-free loss by unrolling inner gradient steps for few-shot classification.
-We need no unrolled gradients: the energy is trained only to order pairs of adapters, its form is a JEPA prediction error, and its purpose is to place a language in a low-dimensional chart.
+We need no unrolled gradients: the energy is trained only to order pairs of adapters, and its purpose is to place a language in a low-dimensional chart. A second difference is what the learned part sees. When a loss is meta-learned as a function of the output scores alone, it comes out close to entropy again \cite{conjugate}; ours reads the encoder memory, which the scores do not reveal, and is trained as a residual to entropy.
 \textbf{Latent prediction.} JEPA models predict representations rather than inputs \cite{ijepa}; SIGReg \cite{lejepa} avoids collapse. We use both, and find that the plain JEPA error is \emph{not} informative about adapter quality.
 \textbf{Pseudo-labels.} Monte-Carlo dropout \cite{fomicheva,sequst}, LoRA ensembles \cite{loraens} and ensemble diversity \cite{tsim} estimate reliability from random or separately trained variants of a model, and \cite{dinh} perturbs the input. Our variants are positions of one low-dimensional chart, and the mapping from their disagreement to an error is learned on labelled languages and tested on languages left out. An ablation shows that the direction of the moves inside the chart is not important (Table~\ref{tab:s-abl}). Self-training is established for speech translation \cite{pino}. Confidence thresholds and strong-view training \cite{fixmatch} are standard; we compare against confidence, a four-part gate (confidence, entropy, round trip, length) and agreement between hypotheses. Thresholds use conformal risk control \cite{crc}.
 \textbf{Low-resource speech translation.} Recent systems scale coverage \cite{omniasr,omnisonar}, align languages with parallel speech \cite{potsa}, or build new benchmarks \cite{naija}. They are complementary: any of them could serve as the spine. The full audit is in \texttt{docs/LITERATURE.md}.
@@ -76,14 +75,15 @@ where $A_l,B_l,H_l$ are shared by all languages and $e$ is the position of one l
 \textbf{Initialisation.} No weight starts at zero. LoRA \cite{lora} starts $B$ at zero so that training begins at the pretrained model, but then $\partial L/\partial A_l$, $\partial L/\partial H_l$ and $\partial L/\partial e$ all vanish at the first step because each contains $B_l$ as a factor. In our model $e=0$ already gives back the spine for every $B_l$, so zeros are not needed. We use common choices: Kaiming uniform \cite{kaiming} for $A_l$ and linear layers, Xavier uniform \cite{glorot} for attention projections, and a normal with standard deviation $0.02$ for tokens and position embeddings, divided by $\sqrt{2N}$ for $B_l$ and other layers that write into a residual stream of $N$ adapted layers, as in GPT-2 \cite{gpt2}. Only biases may be zero. Table~\ref{tab:init} lists every group of weights; the code refuses to train if a weight is zero, and an ablation restores the zeros.
 
 \subsection{Compass}\label{sec:compass}
-For an utterance $x$ let $m(x;e)$ be its memory at position $e$, and $\tilde m(x;e)$ the memory when spans of the first adapted layer's input are masked. With a pooler $f$ and predictor $g$ of its own, the compass is
+For an utterance $x$ let $m(x;e)$ be its memory at position $e$, and $\tilde m(x;e)$ the memory when spans of the first adapted layer's input are masked. Let $H(e;x)$ be the mean token entropy of the decoder at $e$ along the text $\hat y$ that the model writes for $x$ at the centre $\bar e$ of the chart. With a pooler $f$ and predictor $g$ of its own, the compass is
 \begin{equation}
-E(e;x)=1-\cos\big(g(f(\tilde m(x;e))),\,f(m(x;e))\big).
+E(e;x)=w_1\,H(e;x)+w_2\,\Big[1-\cos\big(g(f(\tilde m(x;e))),\,f(m(x;e))\big)\Big].
 \end{equation}
-No label enters $E$. After the chart has been trained, everything else is frozen and $f,g$ are trained on labelled languages. Two positions $e_0,e_1$ are drawn (between, beyond, mixtures of and away from languages, and towards the origin), their translation losses $L_0,L_1$ are measured, and with $\delta E=E_1-E_0$, $\delta L=L_1-L_0$,
+Entropy asks whether the decoder is certain; it cannot tell a certain error from a correct translation. The second term looks at the memory the decoder reads. No label enters $E$. After the chart has been trained, everything else is frozen and $f,g,w_1,w_2$ are trained on labelled languages. Two positions $e_0,e_1$ are drawn (between, beyond, mixtures of and away from languages, and towards the origin), their translation losses $L_0,L_1$ are measured, and with $\delta E=E_1-E_0$, $\delta L=L_1-L_0$,
 \begin{equation}
-\mathcal L_{\text{compass}}=\frac{|\delta L|}{\overline{|\delta L|}}\;\log\!\big(1+\exp(-\sign(\delta L)\,\delta E/\tau)\big).
+\mathcal L_{\text{compass}}=\frac{|\delta L|}{\overline{|\delta L|}}\;\log\!\big(1+\exp(-\sign(\delta L)\,\delta E)\big).
 \end{equation}
+Since $H$ is part of $\delta E$, a pair that entropy already orders correctly gives almost no gradient, and $f,g$ learn from the pairs it gets wrong.
 A language $u$ known only from audio is placed by $\hat e_u=\arg\min_e \frac1n\sum_i E(e;x_i)+\lambda\|(e-\bar e)/\sigma\|^2$: a coarse look at the centre and the labelled languages, then gradient steps on $d$ numbers.
 \begin{proposition}
 Let $\bar E,\bar L$ be the mean energy and mean translation loss on a set $\mathcal S$ of positions, and suppose $|\bar E(e)-(a\bar L(e)+b)|\le\varepsilon$ on $\mathcal S$ with $a>0$. If $\hat e$ minimises $\bar E$ and $e^\star$ minimises $\bar L$ over $\mathcal S$, then $\bar L(\hat e)-\bar L(e^\star)\le 2\varepsilon/a$.
@@ -119,7 +119,8 @@ By construction languages vary along few directions, so this study can show that
 \ptable{synth}{main}{Controlled world: speech to text on the test set.}{tab:s-main}
 \pfig{synth}{scores}{Controlled world: frozen spine and POLARIS.}{fig:s-scores}{0.75}
 \ptable{synth}{worlds}{Replication in independent worlds (new words, sounds, languages, spine and training seed). Means over the five languages without labels of each world. World~1 is shown in detail below.}{tab:s-worlds}
-\paragraph{Placing a new language.} Table~\ref{tab:s-place} places label-free and unseen languages with the \emph{same} weights by different rules. The energy orders positions like the translation loss on languages it was never trained on (Table~\ref{tab:s-fid}, Figure~\ref{fig:s-fid}).
+\paragraph{Placing a new language.} Table~\ref{tab:s-paired} compares the rules over all worlds and Table~\ref{tab:s-place} places label-free and unseen languages with the \emph{same} weights by different rules. The energy orders positions like the translation loss on languages it was never trained on (Table~\ref{tab:s-fid}, Figure~\ref{fig:s-fid}).
+\ptable{synth}{paired}{Placing languages without labels, all worlds together: translation loss (lower is better) and chrF++ (higher is better), with the same weights, before any label-free round. Intervals: bootstrap over worlds, then languages.}{tab:s-paired}
 \ptable{synth}{placement}{chrF++ after placing a language by each rule. ``$k$ labels'' minimises the translation loss on $k$ labelled utterances and is a reference that uses labels.}{tab:s-place}
 \ptable{synth}{fidelity}{Does the label-free energy order positions like the translation loss? Regret is in nats of the translation loss.}{tab:s-fid}
 \pfig{synth}{compass_fidelity}{Energy against translation loss; each point is a position in the chart. The ring marks the minimum of the energy.}{fig:s-fid}{1}
